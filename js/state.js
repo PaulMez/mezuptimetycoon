@@ -31,6 +31,18 @@ function newFleet() {
   };
 }
 
+/** Founder Experience (task-20): what survives selling the company. */
+function newFounder() {
+  return {
+    fx: 0,          // FX to spend
+    earned: 0,      // FX earned over all runs
+    runs: 0,        // companies sold
+    perks: {},      // level per perk id (CONTENT.founder.perks)
+    last: null,     // the last exit: { kind: 'ipo'|'acquisition', fx, era, time (s of game time), name }
+    bestIpo: null,  // fastest run to an IPO (s of game time)
+  };
+}
+
 function newState() {
   return {
     money: 0,
@@ -62,6 +74,8 @@ function newState() {
     holds: {},     // seconds each 'for' condition of the current era's gate has held, by index
     simTime: 0,
     startup: null, // { name, domain, niche } from the setup screen; null until the player sets up a run
+    runStarted: false, // Sim.startRun ran for this run (Seed money is paid once)
+    founder: newFounder(), // Founder Experience: carried from run to run (Sim.sellCompany)
   };
 }
 let state = newState();

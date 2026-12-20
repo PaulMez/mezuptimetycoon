@@ -67,18 +67,21 @@ function loadEngine(opts = {}) {
     fmtNum: b.fmtNum, fmtMoney: b.fmtMoney, fmtDuration: b.fmtDuration,
     get state() { return b.state; },
     set state(v) { b.state = v; },
-    /** Start a new run, as the setup screen does. */
-    reset({ niche = 'tech', name = 'Bot Blog', domain = 'botblog.com' } = {}) {
+    /** Start a new run, as the setup screen does. founder: Founder Experience to carry in, e.g.
+        { perks: { playbook: 2 } } (task-20 prestige); the run gets its perks and Seed money. */
+    reset({ niche = 'tech', name = 'Bot Blog', domain = 'botblog.com', founder = null } = {}) {
       const s = b.newState();
-      s.startup = { name, domain, niche };
+      if (founder) Object.assign(s.founder, structuredClone(founder));
       b.state = s;
+      b.Sim.startRun({ name, domain, niche });
+      const st = b.state;
       b.Sim.messages = [];
       b.Sim.last = {};
       b.Events.fired = [];
       b.Events.rates = {};
       b.Events._prev = {};
       b.Sim.tick();
-      return s;
+      return st;
     },
     /** Everything a run's future depends on: state, the engine's per-run caches and the RNG. */
     snapshot() {
