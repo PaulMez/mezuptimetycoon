@@ -91,6 +91,7 @@ const UI = {
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
+                      'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty',
                       'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch']) this.el[id] = $(id);
     this.el['era-launch'].addEventListener('click', () => Sim.advanceEra());
     this.el.chipEls = {};
@@ -101,6 +102,28 @@ const UI = {
       this.el.chipEls[r] = c;
     }
     this.el.version.textContent = 'v' + VERSION;
+
+    // Forecast strip: one pill per event, tap for what it does and what helps
+    this.el.fcPills = {};
+    for (const e of CONTENT.events) {
+      const p = document.createElement('button');
+      p.type = 'button'; p.className = 'fc'; p.hidden = true;
+      p.addEventListener('click', () => Sim.say(this.eventInfo(e)));
+      this.el.forecast.appendChild(p);
+      this.el.fcPills[e.id] = p;
+    }
+
+    // Event responses: full-width buttons at the top of the action bar, shown while their event runs
+    this.el.responseBtns = [];
+    for (const e of CONTENT.events) for (const r of e.responses || []) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'action response'; btn.hidden = true;
+      btn.innerHTML = `<div class="cd"></div><div class="a-cost"></div><div class="a-name"></div><div class="a-desc"></div>`;
+      btn.querySelector('.a-name').textContent = `${e.icon || '⚠'} ${r.name}`;
+      btn.addEventListener('click', () => Events.respond(e.id, r.id));
+      this.el.actions.appendChild(btn);
+      this.el.responseBtns.push({ e, r, btn, cd: btn.querySelector('.cd'), cost: btn.querySelector('.a-cost'), desc: btn.querySelector('.a-desc') });
+    }
 
     this.el.actionBtns = {};
     for (const a of CONTENT.upgrades) {
@@ -245,6 +268,10 @@ const UI = {
 
     this.el.log.textContent = Sim.messages[Sim.messages.length - 1] || `${state.startup?.name || 'Your blog'} is live. Grow it!`;
 
+    this.renderSecure();
+    this.renderForecast();
+    this.renderResponses();
+
     // Actions: taps and sliders
     for (const a of CONTENT.upgrades) {
       const r = this.el.actionBtns[a.id];
@@ -279,6 +306,59 @@ const UI = {
     const now = performance.now();
     const affordChanged = OWNABLE.some(d => this.el.upgradeRows[d.id].btn.disabled !== this.cardDisabled(d));
     if (affordChanged || !(now - this.cardsAt < CARD_REFRESH_MS)) { this.cardsAt = now; this.renderCards(); }
+  },
+
+  /** Address bar: http:// with no SSL, 🔒 https:// with it, a red warning while it is expired. */
+  renderSecure() {
+    const has = Sim.lvl('ssl') > 0, ok = Sim.stat('site.secure') > 0;
+    this.el['url-lock'].textContent = !ok ? '⚠️' : has ? '🔒' : 'ⓘ';
+    this.el['url-scheme'].textContent = has || !ok ? 'https://' : 'http://';
+    this.el.url.classList.toggle('insecure', !ok);
+  },
+
+  /** One line on an event: what it does and which upgrades help. */
+  eventInfo(e) {
+    const helps = (e.preparedBy || []).map(p => p.hint || Sim.def(p.upgrade).name);
+    return `${e.icon || '⚠'} ${e.name}: ${e.desc}.${helps.length ? ' Helps: ' + helps.join(', ') + '.' : ''}`;
+  },
+
+  renderForecast() {
+    const list = Events.forecast();
+    const shown = new Set();
+    list.forEach((f, i) => {
+      const p = this.el.fcPills[f.e.id];
+      shown.add(f.e.id);
+      const name = `${f.e.icon || '⚠'} ${f.e.name}`;
+      let text, cls = '';
+      if (f.kind === 'active') { text = f.left == null ? `${name} · fix it!` : `${name} · ${fmtDuration(Math.ceil(f.left))} left`; cls = 'bad'; }
+      else if (f.kind === 'warning') { text = `${name} in ${fmtDuration(Math.ceil(f.left))}`; cls = 'warn incoming'; }
+      else if (f.kind === 'meter') { text = `${name} ${Math.floor(f.value * 100)}%${isFinite(f.eta) ? ' · ~' + fmtDuration(f.eta) : ''}`; cls = 'warn'; }
+      else { text = `${name} in ${fmtDuration(Math.ceil(f.left))}`; cls = f.soon ? 'warn' : ''; }
+      if (p.textContent !== text) p.textContent = text;
+      p.className = 'fc ' + cls;
+      p.style.order = i;
+      p.hidden = false;
+    });
+    for (const id in this.el.fcPills) if (!shown.has(id)) this.el.fcPills[id].hidden = true;
+    this.el['fc-empty'].hidden = list.length > 0;
+  },
+
+  renderResponses() {
+    for (const x of this.el.responseBtns) {
+      const inst = Events.instance(x.e.id);
+      const when = x.r.when || 'active';
+      x.btn.hidden = !inst || (when !== 'both' && when !== inst.phase);
+      if (x.btn.hidden) continue;
+      const st = Events.responseState(x.e, x.r);
+      x.btn.disabled = !st.ok;
+      x.btn.classList.toggle('warning', inst.phase === 'warning');
+      x.cost.textContent = st.label;
+      const timing = inst.phase === 'warning' ? `hits in ${fmtDuration(Math.ceil(inst.left))}`
+                   : inst.left == null ? 'until fixed' : `${fmtDuration(Math.ceil(inst.left))} left`;
+      x.desc.textContent = `${x.e.name} · ${timing}${x.r.desc ? ' · ' + x.r.desc : ''}`;
+      const cd = state.eventCooldowns[x.r.id] || 0;
+      x.cd.style.width = x.r.cooldown ? Math.min(100, cd / x.r.cooldown * 100) + '%' : '0';
+    }
   },
 
   /** Visitors/s one more post brings in right now: search + backlinks, after reputation and spikes. */

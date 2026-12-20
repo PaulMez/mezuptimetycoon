@@ -55,8 +55,19 @@ const Save = {
     if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
     if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
     if (!(typeof s.uptime === 'number' && s.uptime >= 0 && s.uptime <= 1)) s.uptime = 1;
+    // Events: drop ones removed from the content; saves from before task-09 have no event fields
+    const statsOk = list => Array.isArray(list) && list.every(m => CONTENT.stats[m.stat]);
+    if (!Array.isArray(s.events)) s.events = [];
+    const seenEv = new Set();
+    s.events = s.events.filter(x => Sim.event(x?.id) && !seenEv.has(x.id) && seenEv.add(x.id) && ['warning', 'active'].includes(x.phase)
+      && (x.left == null || typeof x.left === 'number') && statsOk(x.effects));
+    s.eventTimers = Object.fromEntries(Object.entries(s.eventTimers || {}).filter(([id, t]) => Sim.event(id) && typeof t === 'number'));
+    const responseIds = new Set(CONTENT.events.flatMap(e => (e.responses || []).map(r => r.id)));
+    s.eventCooldowns = Object.fromEntries(Object.entries(s.eventCooldowns || {}).filter(([id, t]) => responseIds.has(id) && t > 0));
     if (!Array.isArray(s.mods)) s.mods = [];
-    s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
+    // Before task-09, debug-fired events were timed mods ('event:<id>'): the engine runs events now
+    s.mods = s.mods.filter(m => statsOk(m.effects) && !String(m.source).startsWith('event:')
+      && (m.remaining == null ? s.events.some(x => x.id === m.event) : typeof m.remaining === 'number'));
     s.startup = Startup.clean(s.startup);
     Sim.dirty();
     return s;
@@ -99,6 +110,7 @@ const Save = {
     const capped = Math.min(seconds, OFFLINE_CAP_SECONDS);
     const ticks = Math.floor(capped * TICK_RATE);
     const startMoney = state.money;
+    Events.fired = [];
     let downAt = null;
     for (let i = 0; i < ticks; i++) {
       Sim.tick();
@@ -107,6 +119,14 @@ const Save = {
     const earned = state.money - startMoney;
     let msg = `While you were away (${fmtDuration(capped)}${seconds > capped ? ', capped' : ''}): ${earned >= 0 ? '+' : ''}${fmtMoney(earned)}`;
     if (downAt !== null) msg += `. Site went down after ${fmtDuration(downAt)}. Do maintenance!`;
+    const sep = () => /[.!]$/.test(msg) ? ' ' : '. ';
+    if (Events.fired.length) {
+      const counts = {};
+      for (const n of Events.fired) counts[n] = (counts[n] || 0) + 1;
+      msg += sep() + 'Events: ' + Object.entries(counts).map(([n, c]) => c > 1 ? `${n} x${c}` : n).join(', ');
+    }
+    const ongoing = state.events.filter(x => x.phase === 'active').map(x => Sim.event(x.id).name);
+    if (ongoing.length) msg += `${sep()}Still happening: ${ongoing.join(', ')}!`;
     Sim.messages = [];
     Sim.say(msg);
   },
