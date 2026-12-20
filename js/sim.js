@@ -25,7 +25,7 @@ const Sim = {
   event(id) { return CONTENT.events.find(e => e.id === id); },
 
   /* --- stats: base + modifiers from upgrades, sliders and active events --- */
-  dirty() { this._stats = null; this._upkeep = null; },
+  dirty() { this._stats = null; this._upkeep = null; this._fixed = null; },
 
   buildStats() {
     const acc = {};
@@ -46,6 +46,7 @@ const Sim = {
       if (s) for (const m of d.effects) apply(m, s, true);
     }
     for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
+    for (const h of FLEET) { const n = state.fleet.units[h.id]; if (n && h.effects) for (const m of h.effects) apply(m, n, true); }
     if (state.startup) for (const m of this.niche().effects || []) apply(m, 1);
 
     const out = {};
@@ -207,15 +208,223 @@ const Sim = {
     const floor = this.stat('health.capFloor');
     return (floor + (1 - floor) * state.health / 100) * this.stat('site.up');
   },
-  /** Load per resource = demand / capacity (1 = full). */
-  loads(visitors) {
-    const f = this.capacityFactor();
-    const ratio = (demand, cap) => cap > 0 ? demand / cap : Infinity;
+  /** Demand per hosting resource: req/s and MB/s. */
+  demand(visitors) {
+    return { compute: visitors * this.stat('perVisitor.compute'), bandwidth: visitors * this.stat('perVisitor.bandwidth') };
+  },
+  /** Load per resource = demand / capacity (1 = full). cap: from capacity(). */
+  loads(visitors, cap = this.capacity(this.demand(visitors))) {
+    const d = this.demand(visitors);
+    const ratio = (demand, c) => c > 0 ? demand / c : demand > 0 ? Infinity : 0;
     return {
-      compute:   ratio(visitors * this.stat('perVisitor.compute'), this.stat('capacity.compute') * f),
-      bandwidth: ratio(visitors * this.stat('perVisitor.bandwidth'), this.stat('capacity.bandwidth') * f),
+      compute:   ratio(d.compute, cap.total.compute),
+      bandwidth: ratio(d.bandwidth, cap.total.bandwidth),
       storage:   ratio(this.storageUsed(), this.stat('capacity.storage')),
     };
+  },
+
+  /* --- hosting models (designdoc Module 2) --- */
+  hosting(id) { return HOSTING.find(m => m.id === id); },
+  hostingOf(billing) { return HOSTING_BY[billing]; },
+  /** Shown and buyable: unlocked by era (or still owned from before). */
+  hostingShown(m) {
+    if (m.era <= state.era) return true;
+    const f = state.fleet;
+    return m.billing === 'flat' ? f.units[m.id] > 0 || f.orders.some(o => o.model === m.id)
+      : m.billing === 'ondemand' ? f.odCap > 0 : m.billing === 'serverless' ? f.serverless : false;
+  },
+  repairing(id) { let n = 0; for (const r of state.fleet.repairs) if (r.model === id) n++; return n; },
+  ordering(id) { return state.fleet.orders.filter(o => o.model === id).length; },
+  /** Servers of a model serving traffic now. */
+  online(id) { const n = state.fleet.units[id]; return n && Math.max(0, n - this.repairing(id)); },
+  noisyFactor() { const n = this.hostingOf('plan')?.noisy; return n && state.fleet.noisy > 0 ? n.factor : 1; },
+  /** Raw capacity (before health) of the shared host and every server online. Cached: fleet changes call dirty(). */
+  fixedCapacity() {
+    if (this._fixed) return this._fixed;
+    const nf = this.noisyFactor();
+    const c = {};
+    for (const r of HOSTING_RESOURCES) {
+      c[r] = this.stat('capacity.' + r) * nf;
+      for (const m of FLEET) c[r] += this.online(m.id) * m.capacity[r];
+    }
+    return (this._fixed = c);
+  },
+  /** On-demand instances needed to hold targetLoad, before the cap. */
+  onDemandWanted(demand, fixedEff, f) {
+    const m = this.hostingOf('ondemand');
+    if (!m || f <= 0) return 0;
+    const t = CONTENT.hosting.targetLoad;
+    let n = 0;
+    for (const r of HOSTING_RESOURCES) if (m.capacity[r] > 0) n = Math.max(n, Math.ceil((demand[r] / t - fixedEff[r]) / (m.capacity[r] * f) - 1e-9));
+    return Math.max(0, n);
+  },
+  /**
+   * Effective capacity per resource (after health): fixed servers, then on-demand instances running,
+   * then serverless taking whatever is left above targetLoad. Pure: reads state, changes nothing.
+   */
+  capacity(demand) {
+    const f = this.capacityFactor();
+    const raw = this.fixedCapacity();
+    const od = this.hostingOf('ondemand'), sl = this.hostingOf('serverless');
+    const fixed = {}, ondemand = {}, serverless = {}, total = {};
+    for (const r of HOSTING_RESOURCES) {
+      fixed[r] = raw[r] * f;
+      ondemand[r] = od ? state.fleet.odActive * od.capacity[r] * f : 0;
+      const slOn = sl && state.fleet.serverless && f > 0;
+      serverless[r] = slOn ? Math.max(0, demand[r] / CONTENT.hosting.targetLoad - fixed[r] - ondemand[r]) : 0;
+      total[r] = fixed[r] + ondemand[r] + serverless[r];
+    }
+    // Share of requests serverless handles (at even load across all capacity)
+    const slShare = total.compute > 0 ? serverless.compute / total.compute : 0;
+    return { f, fixed, ondemand, serverless, total, slShare };
+  },
+  /** Hosting bill $/s: flat servers (busy or idle), on-demand instances running or starting, serverless requests. */
+  hostingBill(demand, cap) {
+    const flat = FLEET.reduce((sum, m) => sum + state.fleet.units[m.id] * m.running, 0);
+    const od = this.hostingOf('ondemand'), sl = this.hostingOf('serverless');
+    const ondemand = od ? (state.fleet.odActive + state.fleet.odBooting.length) * od.running : 0;
+    const slRequests = demand.compute * cap.slShare;
+    const serverless = sl ? slRequests * sl.perRequest : 0;
+    return { flat, ondemand, serverless, slRequests, total: flat + ondemand + serverless };
+  },
+
+  /** Order one server of a flat model: pay upfront, it comes online after its delay. */
+  orderServer(id) {
+    const m = this.hosting(id);
+    if (!m || m.billing !== 'flat' || m.era > state.era || state.money < m.upfront) return false;
+    state.money -= m.upfront;
+    const delay = Array.isArray(m.delay) ? m.delay[0] + Math.random() * (m.delay[1] - m.delay[0]) : m.delay;
+    if (delay <= 0) { this.deliver(m); return true; }
+    state.fleet.orders.push({ model: id, remaining: delay, total: delay });
+    this.say(`Ordered a ${m.name.toLowerCase()}: online in ${fmtDuration(delay)}`);
+    return true;
+  },
+  deliver(m) {
+    state.fleet.units[m.id] += 1;
+    this.dirty();
+    this.say(`${m.name} online: +${fmtNum(m.capacity.compute)} req/s`);
+  },
+  /** Give back one server: a pending order first, then one in repair, then one online. Owned hardware sells for refund x upfront. */
+  releaseServer(id) {
+    const m = this.hosting(id), f = state.fleet;
+    if (!m || m.billing !== 'flat' || m.locked) return false;
+    let i = -1;
+    for (let j = f.orders.length - 1; j >= 0; j--) if (f.orders[j].model === id) { i = j; break; }
+    if (i >= 0) f.orders.splice(i, 1);
+    else if (f.units[id] > 0) {
+      const r = f.repairs.findIndex(x => x.model === id);
+      if (r >= 0) f.repairs.splice(r, 1);
+      f.units[id] -= 1;
+      this.dirty();
+    } else return false;
+    const back = m.upfront * m.refund;
+    state.money += back;
+    this.say(`Released a ${m.name.toLowerCase()}${back > 0 ? `, sold for ${fmtMoney(back)}` : ''}`);
+    return true;
+  },
+  canRelease(id) {
+    const m = this.hosting(id);
+    return !!m && !m.locked && (state.fleet.units[id] > 0 || this.ordering(id) > 0);
+  },
+  /** On-demand: the most instances autoscaling may run. */
+  setOnDemandCap(n) {
+    const m = this.hostingOf('ondemand');
+    if (!m || (n > state.fleet.odCap && m.era > state.era)) return false;
+    state.fleet.odCap = Math.max(0, Math.floor(n));
+    return true;
+  },
+  toggleServerless() {
+    const m = this.hostingOf('serverless');
+    if (!m || (!state.fleet.serverless && m.era > state.era)) return false;
+    state.fleet.serverless = !state.fleet.serverless;
+    return true;
+  },
+  /** Break one online server now (debug panel; random failures come from stepFleet). */
+  hardwareFailure(id) {
+    const m = id ? this.hosting(id) : FLEET.find(h => h.failures && this.online(h.id) > 0);
+    if (!m || !m.failures || this.online(m.id) <= 0) return false;
+    state.fleet.repairs.push({ model: m.id, remaining: m.failures.repair });
+    this.dirty();
+    this.say(`Hardware failure! A ${m.name.toLowerCase()} is offline for ${fmtDuration(m.failures.repair)}`);
+    return true;
+  },
+  /** Start a noisy-neighbour slowdown on the shared host now (debug panel; random ones come from stepFleet). */
+  noisyNeighbour() {
+    const n = this.hostingOf('plan')?.noisy;
+    if (!n) return false;
+    this.dirty();
+    state.fleet.noisy = Array.isArray(n.duration) ? n.duration[0] + Math.random() * (n.duration[1] - n.duration[0]) : n.duration;
+    this.say(`Noisy neighbour on your shared host: -${Math.round((1 - n.factor) * 100)}% shared capacity`);
+    return true;
+  },
+  /** Finish every order and repair now (debug panel). */
+  finishFleet() {
+    for (const o of state.fleet.orders) o.remaining = 0;
+    for (const r of state.fleet.repairs) r.remaining = 0;
+    state.fleet.odBooting = state.fleet.odBooting.map(() => 0);
+  },
+
+  /** One tick of the fleet: deliveries, repairs, failures, noisy neighbours, on-demand autoscaling. */
+  stepFleet(dt, demand) {
+    const f = state.fleet;
+    if (f.orders.length) {
+      for (const o of f.orders) o.remaining -= dt;
+      const done = f.orders.filter(o => o.remaining <= 0);
+      if (done.length) { f.orders = f.orders.filter(o => o.remaining > 0); for (const o of done) this.deliver(this.hosting(o.model)); }
+    }
+    if (f.repairs.length) {
+      for (const r of f.repairs) r.remaining -= dt;
+      const done = f.repairs.filter(r => r.remaining <= 0);
+      if (done.length) {
+        f.repairs = f.repairs.filter(r => r.remaining > 0);
+        this.dirty();
+        for (const r of done) this.say(`${this.hosting(r.model).name} repaired and back online`);
+      }
+    }
+    // Hardware failures: only servers you own or rent whole (cloud providers absorb theirs)
+    for (const m of FLEET) {
+      if (!m.failures) continue;
+      const n = this.online(m.id);
+      if (n > 0 && Math.random() < n * dt / m.failures.mtbf) this.hardwareFailure(m.id);
+    }
+    // Noisy neighbours on the shared host
+    const noisy = this.hostingOf('plan')?.noisy;
+    if (f.noisy > 0) { f.noisy = Math.max(0, f.noisy - dt); if (f.noisy === 0) { this.dirty(); this.say('Your shared host is quiet again'); } }
+    else if (noisy && Math.random() < dt / noisy.meanInterval) this.noisyNeighbour();
+
+    // On-demand: instances boot toward the number needed to hold targetLoad, up to the cap; extra ones stop at once
+    const od = this.hostingOf('ondemand');
+    if (od && (f.odCap > 0 || f.odActive > 0 || f.odBooting.length)) {
+      if (f.odBooting.length) {
+        f.odBooting = f.odBooting.map(t => t - dt);
+        const up = f.odBooting.filter(t => t <= 0).length;
+        if (up) { f.odActive += up; f.odBooting = f.odBooting.filter(t => t > 0); }
+      }
+      const cf = this.capacityFactor();
+      const raw = this.fixedCapacity();
+      const fixedEff = {};
+      for (const r of HOSTING_RESOURCES) fixedEff[r] = raw[r] * cf;
+      const want = Math.min(f.odCap, this.onDemandWanted(demand, fixedEff, cf));
+      if (want > f.odActive + f.odBooting.length) {
+        for (let i = f.odActive + f.odBooting.length; i < want; i++) f.odBooting.push(od.spinUp);
+      } else if (want < f.odActive + f.odBooting.length) {
+        const extra = f.odActive + f.odBooting.length - want;
+        const cancel = Math.min(extra, f.odBooting.length);
+        f.odBooting.splice(f.odBooting.length - cancel, cancel);
+        f.odActive -= extra - cancel;
+      }
+    }
+  },
+
+  /** Warn once when the hosting bill jumps well above its running average (on-demand and serverless in a spike). */
+  watchBill(bill, dt) {
+    const sb = CONTENT.hosting.spikeBill, f = state.fleet;
+    const elastic = bill.ondemand + bill.serverless;
+    if (!f.spiking && elastic > 0 && bill.total > sb.min && bill.total > f.billAvg * sb.jump && f.billAvg > 0) {
+      f.spiking = true;
+      this.say(`Spike bill! Hosting now ${fmtMoney(bill.total)}/s (usually ${fmtMoney(f.billAvg)}/s)`);
+    } else if (f.spiking && bill.total <= f.billAvg * (1 + (sb.jump - 1) / 2)) f.spiking = false;
+    f.billAvg += (bill.total - f.billAvg) * Math.min(1, dt / sb.window);
   },
   /** Latency (ms) and bounce share at a load: flat below latency.slowAt, climbing to 100%, capped above. */
   latencyAt(load) {
@@ -341,8 +550,11 @@ const Sim = {
     const traffic = this.traffic();
     const visitors = CHANNELS.reduce((sum, c) => sum + traffic[c], 0);
 
-    // 2-4. Load per resource; the highest load is the bottleneck
-    const loads = this.loads(visitors);
+    // 2-4. Demand per resource; servers arrive, fail and autoscale; load per resource; the highest is the bottleneck
+    const demand = this.demand(visitors);
+    this.stepFleet(dt, demand);
+    const cap = this.capacity(demand);
+    const loads = this.loads(visitors, cap);
     let bottleneck = RESOURCES[0];
     for (const r of RESOURCES) if (loads[r] > loads[bottleneck]) bottleneck = r;
     const load = loads[bottleneck];
@@ -351,7 +563,11 @@ const Sim = {
 
     // 5. Over 100% the excess is dropped; from 70% latency climbs and visitors bounce
     const through = down ? 0 : Math.min(1, 1 / load);
-    const { latency, bounce } = this.latencyAt(load);
+    const sl = this.hostingOf('serverless');
+    const cold = sl ? cap.slShare : 0; // serverless cold starts: some of its visitors wait, some leave
+    const lat = this.latencyAt(load);
+    const latency = lat.latency + (sl ? sl.coldLatency * cold : 0);
+    const bounce = Math.min(1, lat.bounce + (sl ? sl.coldBounce * cold : 0));
     const served = visitors * through * (1 - bounce);
     const dropped = visitors * (1 - through);
     const bounced = visitors * through * bounce;
@@ -369,7 +585,10 @@ const Sim = {
       revenue += streams[m.id];
       if (m.counts) state.tally[m.counts] += served * this.stat(m.conversion) * dt;
     }
-    const upkeep = this.upkeep();
+    // Upkeep and the hosting bill: never more than revenue
+    const hosting = this.hostingBill(demand, cap);
+    this.watchBill(hosting, dt);
+    const upkeep = this.upkeep() + hosting.total;
     const upkeepPaid = Math.min(upkeep, revenue);
     const trickle = this.stat('income.trickle');
     const adSpend = SLIDERS.reduce((sum, d) => sum + this.sliderCost(d), 0);
@@ -388,7 +607,7 @@ const Sim = {
     this.last = {
       traffic, visitors, demand: visitors, served, dropped, bounced, loads, bottleneck, load, down,
       latency: down ? Infinity : latency, bounce,
-      revenue, streams, upkeep, upkeepPaid, trickle, adSpend,
+      revenue, streams, upkeep, upkeepPaid, trickle, adSpend, hosting, cap,
       income: trickle + revenue - upkeepPaid - adSpend,
     };
   },
