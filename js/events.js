@@ -91,6 +91,13 @@ const Events = {
     return this.start(e, { warning: Math.min(this.rollWarning(e), EVENT_DEBUG_WARNING), forced: true });
   },
 
+  /** A sim mechanic fires an external event (a hardware failure with no load balancer): only if it could happen now. */
+  fire(id) {
+    const e = this.def(id);
+    if (!e || this.instance(id) || !this.eligible(e)) return false;
+    return this.start(e);
+  },
+
   /* --- per tick --- */
   tick(dt) {
     for (const e of CONTENT.events) this.check(e, dt);
@@ -111,6 +118,9 @@ const Events = {
     const t = e.trigger, now = state.simTime;
     const inst = this.instance(e.id);
     if (inst && this.prevented(e)) { this.end(inst, `${e.name}: prevented`); return; }
+    // What it needed is gone (e.g. switched away from the provider): it stops, unless the debug panel fired it
+    if (inst && !inst.forced && (e.requires || []).some(c => !Sim.meets(c))) { this.end(inst); return; }
+    if (t.type === 'external') return; // fired by the sim (fire()), no clock of its own
     const ok = this.eligible(e);
 
     if (t.type === 'threshold') {
