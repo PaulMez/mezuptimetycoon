@@ -146,4 +146,5 @@ dialog .row { display: flex; gap: 8px; }
 #debug-dialog .wide.on { border-color: var(--info); color: var(--info); }
 #debug-dialog .danger { border-color: var(--bad); color: var(--bad); }
 #debug-dialog { max-height: 90vh; overflow-y: auto; }
+#debug-info { white-space: pre-line; }
 #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }

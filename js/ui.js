@@ -17,6 +17,7 @@ function resourcesFixedBy(d) {
     const [group, name] = m.stat.split('.');
     if (group === 'capacity' && up) out.add(name);
     if (group === 'perVisitor' && !up) out.add(name);
+    if (group === 'storage' && !up) out.add('storage');
     if (m.stat === 'health.decay' && !up) out.add('health');
   }
   return out;
@@ -78,11 +79,11 @@ const UI = {
     this.el.visitors.textContent = fmtNum(L.served) + '/s';
     this.el.dropped.textContent = L.dropped > 0.05 ? `${fmtNum(L.dropped)}/s dropped` : '';
     this.el.dropped.className = 'stat-label bad';
-    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts`;
+    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts · rep ${Math.round(state.reputation * 100)}%`;
 
     // Status
     let status = 'Healthy', cls = 'good';
-    if (state.health <= 0 || Sim.stat('site.up') <= 0) { status = 'DOWN'; cls = 'bad'; }
+    if (L.down) { status = 'DOWN'; cls = 'bad'; }
     else if (L.load > 1) { status = 'Overloaded'; cls = 'bad'; }
     else if (L.load > 0.7 || state.health < 40) { status = 'Slow'; cls = 'warn'; }
     this.el.status.textContent = status;
@@ -91,7 +92,11 @@ const UI = {
     // Meters: load of the bottleneck resource
     const loadPct = isFinite(L.load) ? L.load * 100 : 100;
     this.el['load-label'].textContent = `${RESOURCE_NAMES[L.bottleneck] || 'Server'} load`;
-    this.el['load-text'].textContent = isFinite(L.load) ? `${Math.round(loadPct)}%  (${fmtNum(L.demand)} / ${fmtNum(L.cap)} per s)` : 'offline';
+    let detail;
+    if (L.bottleneck === 'storage') detail = `${Sim.storageUsed().toFixed(2)} / ${fmtNum(Sim.stat('capacity.storage'))} GB`;
+    else detail = `${fmtNum(L.visitors)} / ${fmtNum(L.load > 0 ? L.visitors / L.load : Infinity)} visitors/s`;
+    if (L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
+    this.el['load-text'].textContent = L.down || !isFinite(L.load) ? 'offline' : `${Math.round(loadPct)}%  (${detail})`;
     this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
     this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
     this.el['health-text'].textContent = Math.ceil(state.health) + '%';

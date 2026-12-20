@@ -22,7 +22,7 @@ const Sim = {
   event(id) { return CONTENT.events.find(e => e.id === id); },
 
   /* --- stats: base + modifiers from upgrades, sliders and active events --- */
-  dirty() { this._stats = null; },
+  dirty() { this._stats = null; this._upkeep = null; },
 
   buildStats() {
     const acc = {};
@@ -68,6 +68,7 @@ const Sim = {
   /* --- conditions (era gates, event prevention) --- */
   metric(name) {
     if (name === 'earned') return state.totalEarned;
+    if (name === 'storageLoad') return this.storageUsed() / this.stat('capacity.storage');
     return 0; // not measured yet: later tasks add sales, MRR, uptime...
   },
   meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
@@ -124,22 +125,61 @@ const Sim = {
   },
 
   /* --- derived numbers --- */
-  organic() {
+  /** Search traffic before reputation (also sizes share bursts). */
+  searchTraffic() {
     return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult');
   },
-  /** Visitors/s each resource can serve, after health and outages. */
-  capacityBy() {
-    const f = (this.stat('health.capFloor') + (1 - this.stat('health.capFloor')) * state.health / 100) * this.stat('site.up');
+  /** Organic/referral multiplier from reputation. */
+  reputationMult() {
+    const lo = this.stat('reputation.minMult'), hi = this.stat('reputation.maxMult');
+    return lo + (hi - lo) * state.reputation;
+  },
+  /** Visitors/s per channel: organic + paid + referral + direct, after reputation and spikes. */
+  traffic() {
+    const t = {
+      organic:  this.searchTraffic(),
+      paid:     this.stat('traffic.paid'),
+      referral: this.stat('traffic.referralBase') + state.posts * this.stat('traffic.referralPerPost'),
+      direct:   this.stat('traffic.directBase') + state.subscribers * this.stat('traffic.perSubscriber'),
+    };
+    for (const b of state.boosts) t[b.channel] += b.visitors;
+    const rep = this.reputationMult(), spike = this.stat('traffic.spike');
+    for (const c of CHANNELS) t[c] *= spike * (REPUTATION_CHANNELS.includes(c) ? rep : 1);
+    return t;
+  },
+  storageUsed() { return state.posts * this.stat('storage.perPost') + state.logsGB; },
+  /** Share of compute/bandwidth capacity left after health and outages. */
+  capacityFactor() {
+    const floor = this.stat('health.capFloor');
+    return (floor + (1 - floor) * state.health / 100) * this.stat('site.up');
+  },
+  /** Load per resource = demand / capacity (1 = full). */
+  loads(visitors) {
+    const f = this.capacityFactor();
+    const ratio = (demand, cap) => cap > 0 ? demand / cap : Infinity;
     return {
-      bandwidth: this.stat('capacity.bandwidth') / this.stat('perVisitor.bandwidth') * f,
-      compute:   this.stat('capacity.compute') / this.stat('perVisitor.compute') * f,
+      compute:   ratio(visitors * this.stat('perVisitor.compute'), this.stat('capacity.compute') * f),
+      bandwidth: ratio(visitors * this.stat('perVisitor.bandwidth'), this.stat('capacity.bandwidth') * f),
+      storage:   ratio(this.storageUsed(), this.stat('capacity.storage')),
     };
   },
-  capacity() { return Math.min(...Object.values(this.capacityBy())); },
-  revenuePerVisitor() { return this.stat('revenue.perVisitor'); },
+  /** Latency (ms) and bounce share at a load: flat below latency.slowAt, climbing to 100%, capped above. */
+  latencyAt(load) {
+    const at = this.stat('latency.slowAt');
+    const s = Math.max(0, Math.min(1, (load - at) / (1 - at)));
+    return {
+      latency: this.stat('latency.base') * (1 + (this.stat('latency.slowMult') - 1) * s),
+      bounce: this.stat('latency.maxBounce') * s,
+    };
+  },
+  revenuePerVisitor() { return this.stat('revenue.conversion') * this.stat('revenue.value'); },
+  upkeep() {
+    if (this._upkeep == null) this._upkeep = upkeepOf(state.upgrades);
+    return this._upkeep;
+  },
   sliderCost(d) { return d.costPerSec * (state.sliders[d.id] || 0); },
   burstSize(op) {
-    let v = Math.max(op.min || 0, this.organic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
+    let v = Math.max(op.min || 0, this.searchTraffic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
     if (op.scaleStat) v *= this.stat(op.scaleStat);
     return v;
   },
@@ -176,7 +216,7 @@ const Sim = {
         state[op.target] = Math.min(op.max ?? Infinity, state[op.target] + op.value);
       } else if (op.op === 'burst') {
         const v = this.burstSize(op);
-        state.boosts.push({ source: a.id, visitors: v, remaining: op.duration });
+        state.boosts.push({ source: a.id, channel: op.channel, visitors: v, remaining: op.duration });
         if (!auto) this.say(`${a.name}: +${fmtNum(v)} visitors/s for ${op.duration}s`);
       }
     }
@@ -219,39 +259,54 @@ const Sim = {
       else sliderSpend += cost;
     }
 
-    // Demand
-    const organic = this.organic();
-    const boost = state.boosts.reduce((s, b) => s + b.visitors, 0);
-    const paid = this.stat('traffic.paid');
-    const demand = (organic + boost + paid) * this.stat('traffic.spike');
-
     // Health decays; at 0 the site is down
     const prevHealth = state.health;
     state.health = Math.max(0, state.health - this.stat('health.decay') * dt);
     if (prevHealth > 0 && state.health === 0) this.say('Site is DOWN! Do maintenance!');
 
-    // Capacity and bottleneck: the resource that serves the fewest visitors/s
-    const caps = this.capacityBy();
-    let bottleneck = null, cap = Infinity;
-    for (const r in caps) if (caps[r] < cap) { cap = caps[r]; bottleneck = r; }
-    if (state.health <= 0) cap = 0;
-    const load = cap > 0 ? demand / cap : Infinity;
-    // Slow above 70% load: some visitors bounce
-    const bounce = load <= 0.7 ? 0 : Math.min(0.3, (Math.min(load, 1) - 0.7));
-    const served = Math.min(demand, cap) * (1 - bounce);
-    const dropped = Math.max(0, demand - cap);
+    // 1. Traffic arrives: organic + paid + referral + direct
+    const traffic = this.traffic();
+    const visitors = CHANNELS.reduce((sum, c) => sum + traffic[c], 0);
 
-    // Revenue and newsletter growth
-    const revenue = served * this.revenuePerVisitor();
+    // 2-4. Load per resource; the highest load is the bottleneck
+    const loads = this.loads(visitors);
+    let bottleneck = RESOURCES[0];
+    for (const r of RESOURCES) if (loads[r] > loads[bottleneck]) bottleneck = r;
+    const load = loads[bottleneck];
+    const down = state.health <= 0 || this.stat('site.up') <= 0;
+
+    // 5. Over 100% the excess is dropped; from 70% latency climbs and visitors bounce
+    const through = down ? 0 : Math.min(1, 1 / load);
+    const { latency, bounce } = this.latencyAt(load);
+    const served = visitors * through * (1 - bounce);
+    const dropped = visitors * (1 - through);
+    const bounced = visitors * through * bounce;
+
+    // Served visitors write logs that fill the disk, and some subscribe
+    state.logsGB += served * this.stat('storage.perVisitor') * dt;
     state.subscribers += served * this.stat('newsletter.signupRate') * dt;
 
-    state.money += revenue * dt - sliderSpend;
-    state.totalEarned += revenue * dt;
+    // 6. Revenue = served x conversion x value. Upkeep never eats more than revenue, so net >= trickle
+    const revenue = served * this.revenuePerVisitor();
+    const upkeep = this.upkeep();
+    const upkeepPaid = Math.min(upkeep, revenue);
+    const trickle = this.stat('income.trickle');
+    const adSpend = SLIDERS.reduce((sum, d) => sum + this.sliderCost(d), 0);
+
+    state.money += (trickle + revenue - upkeepPaid) * dt - sliderSpend;
+    state.totalEarned += (trickle + revenue) * dt;
     state.simTime += dt;
 
+    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster
+    const quality = visitors > 0 ? served / visitors : (down ? 0 : 1);
+    const rate = this.stat(quality > state.reputation ? 'reputation.gainRate' : 'reputation.lossRate');
+    state.reputation += (quality - state.reputation) * Math.min(1, rate * dt);
+
     this.last = {
-      demand, served, dropped, cap, load, bottleneck,
-      income: revenue - SLIDERS.reduce((s, d) => s + this.sliderCost(d), 0),
+      traffic, visitors, demand: visitors, served, dropped, bounced, loads, bottleneck, load, down,
+      latency: down ? Infinity : latency, bounce,
+      revenue, upkeep, upkeepPaid, trickle, adSpend,
+      income: trickle + revenue - upkeepPaid - adSpend,
     };
   },
 };

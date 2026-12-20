@@ -38,6 +38,13 @@ const Save = {
     for (const id in s.autoTimers) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.autoTimers[id];
     if (!Sim.era(s.era)) s.era = 1;
     if (!Array.isArray(s.boosts)) s.boosts = [];
+    // Saves from before task-06: boosts had no channel; take it from the tap that made them
+    for (const b of s.boosts) if (!CHANNELS.includes(b.channel)) {
+      const burst = ROW[b.source]?.onTap?.find(op => op.op === 'burst');
+      b.channel = burst?.channel || 'direct';
+    }
+    if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
+    if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
     if (!Array.isArray(s.mods)) s.mods = [];
     s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
     s.startup = Startup.clean(s.startup);

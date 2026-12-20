@@ -15,7 +15,9 @@ function newState() {
     posts: 0,
     subscribers: 0,
     health: 100,
-    boosts: [],   // { source, visitors, remaining }
+    reputation: CONTENT.stats['reputation.start'].base,  // 0..1
+    logsGB: 0,    // storage used by logs (posts add theirs on top)
+    boosts: [],   // { source, channel, visitors, remaining }
     mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),

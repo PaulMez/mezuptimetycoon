@@ -55,7 +55,15 @@ const DebugUI = {
 
   refresh() {
     const era = Sim.era(state.era);
-    $('debug-info').textContent = `v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`;
+    const L = Sim.last, pct = v => isFinite(v) ? Math.round(v * 100) + '%' : '∞';
+    const lines = [`v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`];
+    if (L.traffic) {
+      lines.push('Traffic/s: ' + CHANNELS.map(c => `${c} ${fmtNum(L.traffic[c])}`).join(', ') + ` · rep ${pct(state.reputation)} (x${Sim.reputationMult().toFixed(2)})`);
+      lines.push('Load: ' + RESOURCES.map(r => `${r} ${pct(L.loads[r])}`).join(', ') + ` · bottleneck ${L.bottleneck}`);
+      lines.push(`Served ${fmtNum(L.served)}/s, bounced ${fmtNum(L.bounced)}/s, dropped ${fmtNum(L.dropped)}/s · ${isFinite(L.latency) ? Math.round(L.latency) + ' ms' : 'down'}`);
+      lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
+    }
+    $('debug-info').textContent = lines.join('\n');
     for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
     for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);
   },

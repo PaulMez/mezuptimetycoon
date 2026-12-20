@@ -22,8 +22,10 @@
                planned: 'task-NN' -> defined, but hidden until that task builds its mechanic
              kind 'tap'      instant, free, manual. cooldown (s), onTap: [ops]
                              { op:'gain', target:'posts'|'health', value, max? }
-                             { op:'burst', duration, min?, perOrganic?, perSubscriber?,
+                             { op:'burst', channel, duration, min?, perOrganic?, perSubscriber?,
                                scaleStat?, needs?: { subscribers }, needsMsg? }
+                             channel: 'organic'|'referral'|'direct'|'paid', the traffic source
+                             the burst counts as (reputation multiplies organic and referral)
                              A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
                              automatically (taps per second).
              kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
@@ -34,7 +36,9 @@
              kind 'oneoff'   bought once. cost, upkeep ($/s), effects
              kind 'slider'   ongoing setting min..max by step; tapping cycles it.
                              costPerSec and effects scale with the setting.
-             upkeep is charged by the throughput sim (task-06).
+             upkeep ($/s) is charged every tick, but never more than the revenue that
+             tick: net income never drops below the trickle (designdoc Module 2).
+             validateContent() checks income.trickle beats the starting setup's upkeep.
 
    eras      id, name, business, earnsFrom, revenueModel, bottleneck,
              targetTime (s from run start), advanceWhen: [conditions] (all must hold),
@@ -60,23 +64,41 @@
    ============================================================ */
 const CONTENT = {
   stats: {
-    // Traffic (visitors/s)
+    // Traffic (visitors/s) = organic + paid + referral + direct, then x traffic.spike
     'traffic.searchBase': { base: 0.5,  unit: 'visitors/s', desc: 'Search traffic with zero posts' },
     'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic each post adds' },
     'traffic.organicMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on search traffic (SEO, SSL)' },
     'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
+    'traffic.referralBase':{ base: 0.1, unit: 'visitors/s', desc: 'Visitors from links on other sites' },
+    'traffic.referralPerPost':{ base: 0.02, unit: 'visitors/s', desc: 'Backlink traffic each post earns' },
+    'traffic.directBase': { base: 0.1,  unit: 'visitors/s', desc: 'Visitors who type the address' },
+    'traffic.perSubscriber':{ base: 0.01, unit: 'visitors/s', desc: 'Returning visits each subscriber makes' },
     'traffic.spike':      { base: 1,    unit: 'x',          desc: 'Multiplier on all traffic (events)' },
-    // Capacity and per-visitor cost per resource. Served visitors/s = capacity / per-visitor cost.
+    // Reputation 0..1: drifts toward the share of visitors served well, and multiplies organic and referral
+    'reputation.start':   { base: 0.5,  unit: 'share',      desc: 'Reputation of a new site' },
+    'reputation.minMult': { base: 0.5,  unit: 'x',          desc: 'Organic/referral multiplier at 0 reputation' },
+    'reputation.maxMult': { base: 1.5,  unit: 'x',          desc: 'Organic/referral multiplier at full reputation' },
+    'reputation.gainRate':{ base: 1 / 600, unit: '/s',      desc: 'How fast reputation climbs (share of the gap per s)' },
+    'reputation.lossRate':{ base: 1 / 120, unit: '/s',      desc: 'How fast reputation falls (share of the gap per s)' },
+    // Latency: fast below slowAt load; from slowAt to 100% latency climbs and visitors bounce
+    'latency.base':       { base: 80,   unit: 'ms',         desc: 'Page load time when the site is fast' },
+    'latency.slowMult':   { base: 10,   unit: 'x',          desc: 'Latency multiplier at 100% load' },
+    'latency.slowAt':     { base: 0.7,  unit: 'share',      desc: 'Load where latency starts climbing' },
+    'latency.maxBounce':  { base: 0.3,  unit: 'share',      desc: 'Share of visitors who bounce at 100% load' },
+    // Capacity and per-visitor cost per resource. Load = visitors/s x per-visitor cost / capacity.
     'capacity.bandwidth': { base: 3,    unit: 'MB/s',       desc: 'Data the hosting plan can push' },
     'perVisitor.bandwidth':{ base: 1,   unit: 'MB',         desc: 'Data each visitor downloads' },
     'capacity.compute':   { base: 20,   unit: 'req/s',      desc: 'Requests the server can handle' },
     'perVisitor.compute': { base: 2,    unit: 'req',        desc: 'Requests each visitor makes' },
-    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space (fills over time, task-06)' },
+    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space; load = posts + logs / capacity' },
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
     'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
     // Money
-    'revenue.perVisitor': { base: 0.10, unit: '$',          desc: 'Banner ad money per served visitor' },
+    // revenue/s = served/s x conversion x value (designdoc Module 2)
+    'revenue.conversion': { base: 0.5,  unit: 'share',      desc: 'Share of served visitors who convert (era 1: see an ad)' },
+    'revenue.value':      { base: 0.2,  unit: '$',          desc: 'Money per conversion (era 1: per ad view)' },
+    'income.trickle':     { base: 0.01, unit: '$/s',        desc: 'Old posts and returning readers: always earned' },
     // Audience
     'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
     'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
@@ -95,9 +117,9 @@ const CONTENT = {
     { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a post', desc: '+permanent search traffic',
       cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
     { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
-      cooldown: 25, onTap: [{ op: 'burst', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
+      cooldown: 25, onTap: [{ op: 'burst', channel: 'referral', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
     { id: 'newsletter', kind: 'tap', era: 1, cat: 'growth', name: 'Send newsletter', desc: 'Subscribers visit for 30s',
-      cooldown: 60, onTap: [{ op: 'burst', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
+      cooldown: 60, onTap: [{ op: 'burst', channel: 'direct', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
                               needsMsg: 'No subscribers yet. Get visitors first.' }] },
     { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
       cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
@@ -126,7 +148,7 @@ const CONTENT = {
       ] },
 
     // --- Data and storage ---
-    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage', planned: 'task-06',
+    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage',
       baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
 
     // --- Code and engineering ---
@@ -142,8 +164,8 @@ const CONTENT = {
     // --- Growth and marketing ---
     { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+25% search traffic',
       baseCost: 15, growth: 1.18, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.25 }] },
-    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per visitor',
-      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }] },
+    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per ad view',
+      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }] },
     { id: 'signup', kind: 'levelled', era: 1, cat: 'growth', name: 'Newsletter signup form', desc: '+50% signups',
       baseCost: 20, growth: 1.2, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
     { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+50% share bursts',
@@ -174,9 +196,9 @@ const CONTENT = {
       advanceWhen: [{ metric: 'earned', gte: 500 }],
       variants: [
         { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Readers click ads that pay well, but search is crowded',
-          effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
         { id: 'food',   name: 'Food blog',   post: 'recipe',   desc: 'Recipes get shared everywhere, ads pay a little less',
-          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.perVisitor', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.value', op: 'pct', value: -0.1 }] },
         { id: 'travel', name: 'Travel blog', post: 'story',    desc: 'Great search traffic, but big photos eat bandwidth',
           effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3 }] },
       ] },
@@ -214,7 +236,7 @@ const CONTENT = {
     nameMax: 24,
     domainMax: 63,
     effectLabels: {
-      'traffic.organicMult': 'search traffic', 'revenue.perVisitor': '$ per visitor',
+      'traffic.organicMult': 'search traffic', 'revenue.value': '$ per ad view',
       'burst.share': 'share bursts', 'perVisitor.bandwidth': 'data per visitor', 'newsletter.signupRate': 'signups',
     },
   },
@@ -237,7 +259,7 @@ const CONTENT = {
     { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
       trigger: { type: 'countdown', every: 6 * 3600 },
       warning: 600, duration: null,
-      effects: [{ stat: 'revenue.perVisitor', op: 'mult', value: 0.5 }],
+      effects: [{ stat: 'revenue.value', op: 'mult', value: 0.5 }],
       preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
       responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
   ],
@@ -246,6 +268,26 @@ const CONTENT = {
 // Metrics a condition (era gate, event trigger) may name. Ones the sim cannot measure yet read as 0.
 const METRICS = ['earned', 'sales', 'visitorsPerDay', 'revenuePerMonth', 'activeSellers', 'mrr',
                  'uptime', 'merchants', 'valuation', 'storageLoad'];
+// Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
+const CHANNELS = ['organic', 'paid', 'referral', 'direct'];
+const REPUTATION_CHANNELS = ['organic', 'referral'];
+// Resources the throughput sim checks every tick: load = demand / capacity
+const RESOURCES = ['compute', 'bandwidth', 'storage'];
+
+/** Upkeep ($/s) of a set of owned levels { upgradeId: level }. Tiers replace, so only the current tier's upkeep counts. */
+function upkeepOf(levels, C = CONTENT) {
+  let sum = 0;
+  for (const u of C.upgrades) {
+    const n = levels[u.id] || 0;
+    if (!n) continue;
+    if (u.kind === 'oneoff') sum += u.upkeep;
+    else if (u.kind === 'levelled') sum += u.tiers ? u.tiers[Math.min(n, u.tiers.length) - 1].upkeep : u.upkeep * n;
+  }
+  return sum;
+}
+// Levels a new game starts with (none): the trickle must beat this setup's upkeep
+const STARTING_LEVELS = {};
+
 // How long a debug-triggered event lasts when it has no fixed duration (until the event engine adds responses)
 const EVENT_FALLBACK_DURATION = 30;
 
@@ -289,6 +331,7 @@ function validateContent(C) {
           if (op.op === 'gain') { if (!['posts', 'health'].includes(op.target) || !num(op.value)) err(w, 'bad gain op'); }
           else if (op.op === 'burst') {
             if (!num(op.duration)) err(w, 'burst needs a duration');
+            if (!CHANNELS.includes(op.channel)) err(w, `burst channel must be one of ${CHANNELS.join(', ')}`);
             if (op.scaleStat && !C.stats[op.scaleStat]) err(w, `unknown scaleStat '${op.scaleStat}'`);
           } else err(w, `unknown tap op '${op.op}'`);
         }
@@ -340,6 +383,13 @@ function validateContent(C) {
   if (!/^\.[a-z]{2,}$/.test(su.domainSuffix || '')) err('setup', "domainSuffix must look like '.com'");
   if (!(Number.isInteger(su.nameMax) && su.nameMax > 0) || !(Number.isInteger(su.domainMax) && su.domainMax > 0)) err('setup', 'nameMax and domainMax must be positive integers');
   for (const k of Object.keys(su.effectLabels || {})) if (!C.stats[k]) err('setup', `effectLabels: unknown stat '${k}'`);
+
+  if (C.stats['income.trickle'] && !(C.stats['income.trickle'].base > upkeepOf(STARTING_LEVELS, C)))
+    err('stat income.trickle', 'trickle income must exceed the upkeep of the starting setup');
+  for (const k of ['income.trickle', 'revenue.conversion', 'revenue.value', 'latency.slowAt'])
+    if (!C.stats[k]) err(`stat ${k}`, 'required by the throughput sim');
+  if (C.stats['latency.slowAt'] && !(C.stats['latency.slowAt'].base > 0 && C.stats['latency.slowAt'].base < 1))
+    err('stat latency.slowAt', 'must be between 0 and 1');
 
   const evIds = new Set();
   for (const e of C.events) {
