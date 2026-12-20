@@ -28,7 +28,8 @@ const Effects = {
     o.visitors = CHANNELS.reduce((sum, c) => sum + t[c], 0);
     const served = Sim.last.served || 0;
     o.income = served * Sim.revenuePerVisitor();
-    o.signups = served * Sim.stat('newsletter.signupRate') * 60;
+    const lt = Sim.last.traffic, lv = Sim.last.visitors;
+    o.signups = served * (lt && lv > 0 ? 1 - lt.direct / lv : 1) * Sim.stat('newsletter.signupRate') * 60;
     o.decay = Sim.stat('health.decay');
     for (const a of TAPS) {
       o['cd.' + a.id] = Sim.cooldownOf(a);
@@ -593,7 +594,9 @@ const UI = {
   /** Visitors/s one more post brings in right now: search + backlinks, after reputation and spikes. */
   perPost() {
     const rep = Sim.reputationMult() * Sim.stat('traffic.spike');
-    return (Sim.stat('traffic.perPost') * Sim.stat('traffic.organicMult') + Sim.stat('traffic.referralPerPost')) * rep;
+    const w = Math.pow(state.posts + 1, Sim.stat('traffic.postPower')) - Sim.postWeight(); // posts have diminishing returns
+    return (Sim.stat('traffic.perPost') * Sim.stat('traffic.organicMult') * state.audience
+      + Sim.stat('traffic.referralPerPost') * Sim.stat('traffic.referralMult')) * w * rep;
   },
 
   /**
@@ -672,7 +675,8 @@ const UI = {
         desc = owned && !n ? `Replaces ${owned.name}. ${d.desc}` : d.desc;
       } else {
         name = `${d.name} (Lv ${n}${isFinite(max) ? '/' + max : ''})`;
-        desc = d.desc;
+        const ms = Sim.nextMilestone(d);
+        desc = ms ? `${d.desc} · x${CONTENT.progression.milestoneMult} at Lv ${ms}` : d.desc;
       }
       const p = maxed ? null : Effects.preview(d);
       let effect = '';

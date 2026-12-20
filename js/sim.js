@@ -29,17 +29,19 @@ const Sim = {
 
   buildStats() {
     const acc = {};
-    const apply = (m, n, linear) => {
+    // boost: x on add and pct effects only (milestones); mult effects already compound per level
+    const apply = (m, n, linear, boost = 1) => {
       const a = acc[m.stat] || (acc[m.stat] = { add: 0, pct: 0, mult: 1 });
-      if (m.op === 'add') a.add += m.value * n;
-      else if (m.op === 'pct') a.pct += m.value * n;
+      if (m.op === 'add') a.add += m.value * n * boost;
+      else if (m.op === 'pct') a.pct += m.value * n * boost;
       else if (m.op === 'mult') a.mult *= linear ? 1 + (m.value - 1) * n : Math.pow(m.value, n);
     };
     for (const d of OWNABLE) {
       const n = state.upgrades[d.id];
       if (!n) continue;
       if (d.tiers) { const t = d.tiers[Math.min(n, d.tiers.length) - 1]; for (const m of t.effects) apply(m, 1); }
-      else for (const m of d.effects) apply(m, d.kind === 'oneoff' ? 1 : n);
+      else if (d.kind === 'oneoff') for (const m of d.effects) apply(m, 1);
+      else { const boost = this.milestoneMult(n); for (const m of d.effects) apply(m, n, false, boost); }
     }
     for (const d of SLIDERS) {
       const s = state.sliders[d.id];
@@ -55,7 +57,8 @@ const Sim = {
     const out = {};
     for (const [k, s] of Object.entries(CONTENT.stats)) {
       const a = acc[k] || { add: 0, pct: 0, mult: 1 };
-      out[k] = (s.base + a.add) * Math.max(0, 1 + a.pct) * a.mult;
+      const v = (s.base + a.add) * Math.max(0, 1 + a.pct) * a.mult;
+      out[k] = s.max != null ? Math.min(s.max, v) : v;
     }
     return out;
   },
@@ -91,6 +94,8 @@ const Sim = {
   /* --- eras: gates, launch cost, revenue streams --- */
   /** $ to leave era `id` for the next one: the money half of the gate, ~costStep x per era. */
   launchCost(id = state.era) {
+    const e = this.era(id);
+    if (e && e.launchCost != null) return e.launchCost;
     const p = CONTENT.progression;
     return p.launchBase * Math.pow(p.costStep, id - 1);
   },
@@ -141,6 +146,22 @@ const Sim = {
     this.dirty();
     this.say(`Era ${e.id}: ${e.name}`);
     return true;
+  },
+
+  /* --- milestones (designdoc Module 6): output x2 at levels 10, 25, 50, 100 of plain levelled rows --- */
+  /** Output multiplier a plain levelled row has at level n. */
+  milestoneMult(n) {
+    const p = CONTENT.progression;
+    let m = 1;
+    for (const at of p.milestones) if (n >= at) m *= p.milestoneMult;
+    return m;
+  },
+  /** The next milestone level above the row's level, or null (maxed, tiered, oneoff, mult-only, or past them all). */
+  nextMilestone(d) {
+    if (d.kind !== 'levelled' || d.tiers || !d.effects.some(m => m.op !== 'mult')) return null;
+    const n = this.lvl(d.id), max = this.maxLevel(d);
+    const at = CONTENT.progression.milestones.find(l => l > n);
+    return at != null && at <= max ? at : null;
   },
 
   /* --- buying --- */
@@ -227,7 +248,11 @@ const Sim = {
   /* --- derived numbers --- */
   /** Search traffic before reputation (also sizes share bursts). The audience grows while the site is up. */
   searchTraffic() {
-    return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult') * state.audience;
+    return (this.stat('traffic.searchBase') + this.postWeight() * this.stat('traffic.perPost')) * this.stat('traffic.organicMult') * state.audience;
+  },
+  /** Posts as search and backlinks see them: each new post competes with the old ones (posts ^ traffic.postPower). */
+  postWeight() {
+    return Math.pow(state.posts, this.stat('traffic.postPower'));
   },
   /** Organic/referral multiplier from reputation. */
   reputationMult() {
@@ -239,7 +264,7 @@ const Sim = {
     const t = {
       organic:  this.searchTraffic(),
       paid:     this.stat('traffic.paid'),
-      referral: (this.stat('traffic.referralBase') + state.posts * this.stat('traffic.referralPerPost')) * this.stat('traffic.referralMult'),
+      referral: (this.stat('traffic.referralBase') + this.postWeight() * this.stat('traffic.referralPerPost')) * this.stat('traffic.referralMult'),
       direct:   this.stat('traffic.directBase') + state.subscribers * this.stat('traffic.perSubscriber'),
     };
     for (const b of state.boosts) t[b.channel] += b.visitors;
@@ -765,7 +790,10 @@ const Sim = {
 
     // Served visitors write logs that fill the disk, and some subscribe
     state.logsGB += served * this.stat('storage.perVisitor') * dt;
-    state.subscribers += served * this.stat('newsletter.signupRate') * dt;
+    // (only new readers sign up: subscribers' own visits don't, or the list would grow itself without end)
+    const fresh = visitors > 0 ? served * (1 - traffic.direct / visitors) : 0;
+    // and a few unsubscribe every second, so the list levels off where signups match them
+    state.subscribers += (fresh * this.stat('newsletter.signupRate') - state.subscribers * this.stat('newsletter.churn')) * dt;
 
     // 6. Revenue = served x conversion x value, summed over this era's and earlier eras' streams.
     //    Upkeep never eats more than revenue, so net >= trickle

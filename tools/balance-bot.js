@@ -25,7 +25,12 @@
        what pays back before it could afford the launch.
 
    Report: game time to reach each era against the era's targetTime, purchases
-   in each era, the longest gap between them (task-18: never > 5 min) and time the site was down.
+   in each era, the longest gap between them, the longest wait for the next affordable
+   thing (task-18: never > 5 min) and time the site was down.
+     Longest gap: time between two purchases (the bot may choose to save up for a better one).
+     Next buy: after each decision, the time until the cheapest useful candidate (one that
+       adds income) is affordable at the current rate; the longest per era, measured while the
+       site earns (not while it is down or bills leave only the trickle).
    Same seed, same run. The run stops at the time cap, the last era, or an era
    whose gate needs a metric the sim doesn't measure yet.
 
@@ -89,6 +94,50 @@ function drive(eng) {
   }
 }
 
+/**
+ * Servers a player would release: more than maintenance can keep patched (each adds health decay), or idle
+ * ones whose bills eat all the revenue. One batch can look worthless to the lookahead in both cases (the site
+ * stays down, or net income stays at the trickle), so these are rules, not buys.
+ * Only in the real game, never inside a lookahead (there it would hide the cost of over-buying).
+ */
+function shedServers(eng) {
+  const { Sim, FLEET } = eng, most = maintainable(eng);
+  let n = 0;
+  for (const m of FLEET) {
+    if (!m.effects?.some(e => e.stat === 'health.decay')) continue;
+    // Servers on order count too: they add their decay the moment they arrive
+    while (decayWith(eng, m, Sim.ordering(m.id)) > most && Sim.canRelease(m.id) && Sim.releaseServer(m.id)) n++;
+  }
+  // Idle servers whose bills eat all the revenue (left from a spike): net income sits at the trickle whether
+  // one batch goes or not, so the lookahead can't see the gain. Release a quarter while the load is low.
+  const L = Sim.last;
+  if (L.revenue != null && L.upkeepPaid >= L.revenue && !L.down && Math.max(L.loads.compute || 0, L.loads.bandwidth || 0) < 0.3) {
+    for (const m of FLEET) {
+      if (m.billing !== 'flat' || !(m.running > 0) || !Sim.canRelease(m.id)) continue;
+      const k = Math.ceil((eng.state.fleet.units[m.id] + Sim.ordering(m.id)) / 4);
+      for (let i = 0; i < k && Sim.releaseServer(m.id); i++) n++;
+    }
+  }
+  return n;
+}
+
+/** Health/s maintenance can give (Infinity when there is no maintenance tap). */
+function maintainable(eng) {
+  const { Sim, TAPS } = eng;
+  const fix = TAPS.find(a => a.id === 'maintain'), heal = fix?.onTap.find(op => op.target === 'health')?.value;
+  return heal && Sim.available(fix) ? 0.9 * heal / Sim.cooldownOf(fix) : Infinity;
+}
+
+/** health.decay with `extra` more servers of model m online. */
+function decayWith(eng, m, extra) {
+  const { Sim } = eng, u = eng.state.fleet.units;
+  if (!extra) return Sim.stat('health.decay');
+  u[m.id] += extra; Sim.dirty();
+  const d = Sim.stat('health.decay');
+  u[m.id] -= extra; Sim.dirty();
+  return d;
+}
+
 /** Advance `seconds` of game time with the tap policy running. */
 let ticksPlayed = 0; // every tick the bot runs, lookahead included (the report shows the lookahead cost)
 function play(eng, seconds) {
@@ -112,7 +161,9 @@ function candidates(eng, horizon) {
     // Valued as if they came online at once (a lookahead through a 45-minute delivery is too dear);
     // the delivery time is added to their score instead
     const delay = Array.isArray(m.delay) ? (m.delay[0] + m.delay[1]) / 2 : m.delay;
-    if (m.era <= st.era) out.push({ id: `server:${m.id}+`, label: `${k}x ${m.name}`, cost: m.upfront * k, horizon, delay, buy: true,
+    // Not a batch that would bury maintenance under patching (servers with a health cost)
+    const heavy = m.effects?.some(e => e.stat === 'health.decay') && decayWith(eng, m, Sim.ordering(m.id) + k) > maintainable(eng);
+    if (m.era <= st.era && !heavy) out.push({ id: `server:${m.id}+`, label: `${k}x ${m.name}`, cost: m.upfront * k, horizon, delay, buy: true,
       apply: () => { for (let i = 0; i < k; i++) if (!Sim.orderServer(m.id)) return false; return true; },
       preview: () => { for (const o of eng.state.fleet.orders) if (o.model === m.id) o.remaining = 0; } });
     if (Sim.canRelease(m.id)) {
@@ -168,6 +219,18 @@ function evaluate(eng, cands, horizon) {
   return { rate, gains };
 }
 
+/** Seconds until the cheapest useful candidate (gain above noise) is affordable; Infinity if none. */
+function nextAffordable(cands, gains, rate, money) {
+  const eps = Math.max(GAIN_EPS, GAIN_EPS_SHARE * Math.abs(rate));
+  let best = Infinity;
+  for (const c of cands) {
+    if (!(gains.get(c.id) > eps)) continue;
+    const wait = c.cost <= money ? 0 : rate > 0 ? (c.cost - money) / rate : Infinity;
+    if (wait < best) best = wait;
+  }
+  return best;
+}
+
 /**
  * Pick the best-value candidate: lowest time to afford + payback (cost / gain).
  * maxScore: ignore candidates that take longer than this.
@@ -200,7 +263,7 @@ function runBot(opts) {
   eng.reset({ niche: opts.niche });
   const { Sim, CONTENT } = eng;
   const cap = opts.hours * 3600;
-  const eras = CONTENT.eras.map(e => ({ id: e.id, name: e.name, target: e.targetTime, reachedAt: null, buys: 0, longestGap: 0, down: 0 }));
+  const eras = CONTENT.eras.map(e => ({ id: e.id, name: e.name, target: e.targetTime, reachedAt: null, buys: 0, longestGap: 0, nextWait: 0, down: 0 }));
   eras[0].reachedAt = 0;
   let lastBuy = 0, target = null, stop = null;
   let gains = new Map(), rate = 0, nextFull = 0, buysSinceFull = 0, decide = true;
@@ -229,6 +292,9 @@ function runBot(opts) {
       continue;
     }
 
+    const shed = shedServers(eng);
+    if (shed) { log(`Released ${shed} servers: more than maintenance can keep patched`); decide = true; }
+
     if (decide || st.simTime >= nextFull || (target && st.money >= target.cost)) {
       const cands = candidates(eng, opts.horizon);
       if (st.simTime >= nextFull || buysSinceFull >= FULL_EVERY) {
@@ -252,6 +318,13 @@ function runBot(opts) {
       }
       // Gate met but the launch not affordable yet: only buy what pays back before then
       const maxScore = gate.ready ? Math.max(0, gate.cost - st.money) / Math.max(1e-9, rate) : Infinity;
+      // The next affordable thing: a useful candidate, or the launch once the gate's conditions hold
+      let wait = nextAffordable(cands, gains, rate, st.money);
+      if (gate.ready) wait = Math.min(wait, maxScore);
+      // Only while the business runs: not while the site is down or bills leave just the trickle
+      // (those show in Down, and the shed rules above clear the bills)
+      const earning = !Sim.last.down && rate > 2 * Sim.stat('income.trickle');
+      if (earning && isFinite(wait)) cur().nextWait = Math.max(cur().nextWait, wait);
       target = pick(cands.filter(c => !undo.has(c.id)), gains, rate, st.money, maxScore);
       decide = false;
       if (target && st.money >= target.cost) {
@@ -301,7 +374,7 @@ function report(results, opts) {
   const seeds = results.length > 1 ? `seeds ${opts.seed}-${opts.seed + results.length - 1}` : `seed ${opts.seed}`;
   lines.push(`Uptime Tycoon v${r0.version}: balancing bot, ${seeds}, niche ${opts.niche}, horizon ${opts.horizon}s, re-plan ${opts.replan}s`);
   lines.push('');
-  const head = ['Era', 'Reached', 'Target', 'vs target', 'Buys', 'Longest gap', 'Down'];
+  const head = ['Era', 'Reached', 'Target', 'vs target', 'Buys', 'Longest gap', 'Next buy', 'Down'];
   if (results.length > 1) head.splice(2, 0, 'Range');
   const rows = [head];
   for (let i = 0; i < r0.eras.length; i++) {
@@ -313,8 +386,9 @@ function report(results, opts) {
     const buys = median(results.map(r => r.eras[i].buys));
     const gap = median(results.map(r => r.eras[i].longestGap));
     const down = median(results.map(r => r.eras[i].down));
+    const wait = Math.max(...results.map(r => r.eras[i].nextWait)); // the worst run: the rule is 'never'
     const row = [`${e.id} ${e.name}`, fmtTime(t) + (got.length < results.length ? ` (${got.length}/${results.length})` : ''),
-      e.target > 0 ? fmtTime(e.target) : '', vs, String(buys), fmtTime(gap), fmtTime(down)];
+      e.target > 0 ? fmtTime(e.target) : '', vs, String(buys), fmtTime(gap), fmtTime(wait), fmtTime(down)];
     if (results.length > 1) row.splice(2, 0, `${fmtTime(Math.min(...got))} – ${fmtTime(Math.max(...got))}`);
     rows.push(row);
   }
@@ -353,4 +427,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { runBot, evaluate, pick, drive, play, candidates, parseArgs, fmtTime };
+module.exports = { runBot, evaluate, pick, nextAffordable, drive, play, candidates, parseArgs, fmtTime };
