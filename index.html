@@ -110,6 +110,13 @@
   }
   dialog .row { display: flex; gap: 8px; }
   .wide { flex: 1; width: 100%; min-height: var(--tap); margin: 4px 0; border: 1px solid var(--panel-2); border-radius: 10px; background: var(--panel-2); font-weight: 600; }
+  /* --- debug panel --- */
+  #debug-dialog h4 { margin: 12px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  #debug-dialog .row { flex-wrap: wrap; }
+  #debug-dialog .row .wide { flex: 1 1 30%; min-width: 0; font-size: 14px; }
+  #debug-dialog .wide.on { border-color: var(--info); color: var(--info); }
+  #debug-dialog .danger { border-color: var(--bad); color: var(--bad); }
+  #debug-dialog { max-height: 90vh; overflow-y: auto; }
   #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }
 </style>
 </head>
@@ -155,13 +162,29 @@
   <button type="button" class="wide" id="close-save">Close</button>
 </dialog>
 
+<dialog id="debug-dialog">
+  <h3>Debug</h3>
+  <p class="hint" id="debug-info"></p>
+  <h4>Game speed</h4>
+  <div class="row" id="debug-speed"></div>
+  <h4>Add money</h4>
+  <div class="row" id="debug-money"></div>
+  <h4>Jump to era</h4>
+  <div class="row" id="debug-eras"></div>
+  <h4>Trigger event</h4>
+  <div class="row" id="debug-events"></div>
+  <h4>Save</h4>
+  <button type="button" class="wide danger" id="debug-reset">Reset save</button>
+  <button type="button" class="wide" id="close-debug">Close</button>
+</dialog>
+
 <script>
 'use strict';
 
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
@@ -205,8 +228,34 @@ const CONTENT = {
     { id: 'writer',    name: 'Freelance writer',      baseCost: 100, growth: 1.25, effect: 'writer',    amount: 1,    unit: 'Writes a post every 30s (each level)' },
   ],
 
-  eras: [],
-  events: [],
+  // Nine eras (designdoc Module 3). Gates, revenue models and unlocks come with the era system.
+  eras: [
+    { id: 1, name: 'Hello World',     business: 'Personal static blog' },
+    { id: 2, name: 'Side Hustle',     business: 'Static site selling e-books' },
+    { id: 3, name: 'Content Empire',  business: 'CMS blog network' },
+    { id: 4, name: 'Online Store',    business: 'Single store selling physical goods' },
+    { id: 5, name: 'Marketplace',     business: 'Booking marketplace with a mobile app' },
+    { id: 6, name: 'SaaS Startup',    business: 'B2B subscription tool' },
+    { id: 7, name: 'Scale-up',        business: 'Growth-stage SaaS' },
+    { id: 8, name: 'Platform',        business: 'Platform hosting other people\'s stores' },
+    { id: 9, name: 'Hyperscale',      business: 'Global infrastructure company' },
+  ],
+
+  // Events (designdoc Module 5). Simple effects for now; the full event engine comes later.
+  //   traffic:  extra visitors/s as a multiple of current organic traffic, for `duration` seconds
+  //   health:   change to site health %
+  //   money:    change to cash
+  events: [
+    { id: 'frontpage', name: 'Front-page spike', era: 1, desc: '10x traffic for 2 min', traffic: 10, duration: 120 },
+  ],
+};
+
+// Debug panel options
+const DEBUG = {
+  speeds: [1, 10, 100],
+  money: [100, 10000, 1000000],
+  versionTaps: 5,
+  tapWindowMs: 2000,
 };
 
 /* ============================================================
@@ -224,6 +273,7 @@ function newState() {
     cooldowns: Object.fromEntries(CONTENT.actions.map(a => [a.id, 0])),
     upgrades: Object.fromEntries(CONTENT.upgrades.map(u => [u.id, 0])),
     writerTimer: 0,
+    era: 1,
     simTime: 0,
   };
 }
@@ -248,6 +298,28 @@ const Sim = {
   },
 
   say(text) { this.messages.push(text); if (this.messages.length > 1) this.messages.shift(); },
+
+  era(id) { return CONTENT.eras.find(e => e.id === id); },
+  event(id) { return CONTENT.events.find(e => e.id === id); },
+
+  /** Fire an event now. */
+  triggerEvent(id) {
+    const e = this.event(id);
+    if (!e) return false;
+    if (e.traffic) state.boosts.push({ source: 'event:' + e.id, visitors: this.organic() * e.traffic, remaining: e.duration || 60 });
+    if (e.health) state.health = Math.min(100, Math.max(0, state.health + e.health));
+    if (e.money) state.money += e.money;
+    this.say(`Event: ${e.name}${e.desc ? ' (' + e.desc + ')' : ''}`);
+    return true;
+  },
+
+  setEra(id) {
+    const e = this.era(id);
+    if (!e) return false;
+    state.era = id;
+    this.say(`Era ${e.id}: ${e.name}`);
+    return true;
+  },
 
   upgradeCost(id) { const d = this.def(id); return d.baseCost * Math.pow(d.growth, state.upgrades[id]); },
   maxed(id) { const d = this.def(id); return d.max != null && state.upgrades[id] >= d.max; },
@@ -385,6 +457,7 @@ const Save = {
     s.upgrades = Object.assign(newState().upgrades, saved.upgrades);
     s.cooldowns = Object.assign(newState().cooldowns, saved.cooldowns);
     for (const id in s.upgrades) if (!Sim.def(id)) delete s.upgrades[id]; // removed content
+    if (!Sim.era(s.era)) s.era = 1;
     if (!Array.isArray(s.boosts)) s.boosts = [];
     return s;
   },
@@ -443,6 +516,14 @@ const Save = {
     catch (e) { throw new Error("that doesn't look like an Uptime Tycoon save"); }
     const { state: loaded } = this.unpack(json); // no offline catch-up for imports
     state = loaded;
+    this.save();
+  },
+
+  /** Wipe the stored save and start a fresh game. */
+  reset() {
+    try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ }
+    state = newState();
+    Sim.messages = [];
     this.save();
   },
 
@@ -656,9 +737,69 @@ const SaveUI = {
   },
 };
 
+/* ============================================================
+   DEBUG PANEL — hidden; tap the version label 5 times
+   ============================================================ */
+const DebugUI = {
+  taps: [],
+
+  init() {
+    const dlg = $('debug-dialog');
+    $('version').addEventListener('click', () => {
+      const now = Date.now();
+      this.taps = this.taps.filter(t => now - t < DEBUG.tapWindowMs);
+      this.taps.push(now);
+      if (this.taps.length >= DEBUG.versionTaps) { this.taps = []; this.open(); }
+    });
+
+    const button = (parent, label, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'wide'; b.textContent = label;
+      b.addEventListener('click', onClick);
+      $(parent).appendChild(b);
+      return b;
+    };
+
+    this.speedBtns = DEBUG.speeds.map(x => {
+      const b = button('debug-speed', 'x' + x, () => { Sim.speed = x; this.refresh(); });
+      b.dataset.speed = x;
+      return b;
+    });
+    for (const m of DEBUG.money) button('debug-money', '+' + fmtMoney(m), () => { state.money += m; Sim.tick(); this.refresh(); });
+
+    this.eraBtns = CONTENT.eras.map(e => {
+      const b = button('debug-eras', `${e.id}. ${e.name}`, () => { Sim.setEra(e.id); this.refresh(); });
+      b.dataset.era = e.id;
+      return b;
+    });
+    if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';
+    for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
+
+    $('debug-reset').addEventListener('click', () => {
+      if (!confirm('Delete your save and start over?')) return;
+      Save.reset();
+      Sim.speed = 1;
+      Sim.say('Save reset.');
+      Sim.tick();
+      dlg.close();
+    });
+    $('close-debug').addEventListener('click', () => dlg.close());
+  },
+
+  open() { this.refresh(); $('debug-dialog').showModal(); },
+
+  refresh() {
+    const era = Sim.era(state.era);
+    $('debug-info').textContent = `v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`;
+    for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
+    for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);
+  },
+};
+
 Save.init();
 UI.init();
 SaveUI.init();
+DebugUI.init();
 Sim.tick();
 Loop.start();
 </script>
