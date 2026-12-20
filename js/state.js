@@ -17,6 +17,7 @@ function newState() {
     health: 100,
     reputation: CONTENT.stats['reputation.start'].base,  // 0..1
     logsGB: 0,    // storage used by logs (posts add theirs on top)
+    uptime: 1,    // 0..1, rolling share of time the site was up (window: stat uptime.window)
     boosts: [],   // { source, channel, visitors, remaining }
     mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),

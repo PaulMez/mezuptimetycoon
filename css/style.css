@@ -76,7 +76,9 @@ button { font: inherit; color: inherit; }
 
 /* --- status bar --- */
 header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padding: 10px 14px 12px; }
-.stats { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; }
+.stats { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 6px; }
+.stats > div { min-width: 0; }
+.substats { margin-top: 4px; font-size: 12px; color: var(--muted); }
 .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .stat-value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat-value.big { font-size: 24px; }
@@ -86,6 +88,11 @@ header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padd
 .meter-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .bar { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
 .bar > div { height: 100%; width: 0; border-radius: 4px; transition: width .2s, background-color .2s; }
+.meter-row b { color: var(--text); }
+.chips { display: flex; gap: 6px; margin-top: 5px; }
+.chip { flex: 1; padding: 2px 6px; border: 1px solid var(--panel-2); border-radius: 999px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chip.top { color: var(--text); border-color: currentColor; }
+.chip.top.good { color: var(--good); } .chip.top.warn { color: var(--warn); } .chip.top.bad { color: var(--bad); }
 
 /* --- scrolling middle --- */
 main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -99,7 +106,8 @@ main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direct
 .upgrade:disabled { opacity: .45; cursor: default; }
 .upgrade:not(:disabled):active { background: var(--panel-2); }
 .upgrade-name { font-weight: 600; }
-.upgrade-effect { font-size: 13px; color: var(--muted); }
+.upgrade-effect { font-size: 13px; color: var(--info); }
+.upgrade-desc { font-size: 12px; color: var(--muted); }
 .upgrade-cost { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .upgrade.fixes { border-color: var(--warn); }
 .tag { font-size: 11px; color: var(--warn); font-weight: 600; }

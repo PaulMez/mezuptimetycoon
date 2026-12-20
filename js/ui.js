@@ -7,28 +7,94 @@ const $ = id => document.getElementById(id);
 
 const RESOURCE_NAMES = { bandwidth: 'Bandwidth', compute: 'Compute', storage: 'Storage', health: 'Health' };
 
-/** Resources a row's next purchase improves: raises capacity.X, lowers perVisitor.X, slows health decay. */
-function resourcesFixedBy(d) {
-  const t = Sim.nextTier(d);
-  const effects = t ? t.effects : (d.effects || []);
-  const out = new Set();
-  for (const m of effects) {
-    const up = m.op === 'mult' ? m.value > 1 : m.value > 0;
-    const [group, name] = m.stat.split('.');
-    if (group === 'capacity' && up) out.add(name);
-    if (group === 'perVisitor' && !up) out.add(name);
-    if (group === 'storage' && !up) out.add('storage');
-    if (m.stat === 'health.decay' && !up) out.add('health');
-  }
-  return out;
-}
+/* ------------------------------------------------------------
+   EFFECT PREVIEW — what buying the next level changes, in plain numbers.
+   outcomes() measures the numbers a player cares about; preview() buys the
+   level on a scratch copy of the levels, measures again and diffs.
+   ------------------------------------------------------------ */
+const Effects = {
+  /** Numbers a purchase can move. Capacities ignore health so the preview is stable. */
+  outcomes() {
+    const o = {};
+    for (const r of RESOURCES) o['cap.' + r] = Sim.stat('capacity.' + r);
+    // Visitors/s each resource can take (storage: GB left)
+    for (const r of RESOURCES) if (CONTENT.stats['perVisitor.' + r]) o['room.' + r] = Sim.stat('capacity.' + r) / Sim.stat('perVisitor.' + r);
+    o['room.storage'] = Sim.stat('capacity.storage') - Sim.storageUsed();
+    const t = Sim.traffic();
+    o.visitors = CHANNELS.reduce((sum, c) => sum + t[c], 0);
+    const served = Sim.last.served || 0;
+    o.income = served * Sim.revenuePerVisitor();
+    o.signups = served * Sim.stat('newsletter.signupRate') * 60;
+    o.decay = Sim.stat('health.decay');
+    for (const a of TAPS) {
+      o['cd.' + a.id] = Sim.cooldownOf(a);
+      if (CONTENT.stats['auto.' + a.id]) o['auto.' + a.id] = Sim.stat('auto.' + a.id) * 60;
+      a.onTap.forEach((op, i) => { if (op.op === 'burst') o[`burst.${a.id}.${i}`] = Sim.burstSize(op); });
+    }
+    for (const k in CONTENT.stats) if (CONTENT.stats[k].unit === 'flag') o['flag.' + k] = Sim.stat(k);
+    // Sliders: visitors/s with the slider turned all the way up (so ad upgrades show a number while ads are off)
+    for (const d of SLIDERS) o['slider.' + d.id] = Sim.withSlider(d.id, d.max, () => { const t = Sim.traffic(); return CHANNELS.reduce((sum, c) => sum + t[c], 0); });
+    return o;
+  },
+
+  /** { lines: ['+20 req/s', ...], fixes: Set of resources (and 'health') it relieves, upkeep } for the next level of d. */
+  preview(d) {
+    if (Sim.maxed(d.id)) return null;
+    const before = this.outcomes(), upkeep0 = Sim.upkeep();
+    state.upgrades[d.id] += 1; Sim.dirty();
+    let after, upkeep1;
+    try { after = this.outcomes(); upkeep1 = Sim.upkeep(); }
+    finally { state.upgrades[d.id] -= 1; Sim.dirty(); }
+
+    const lines = [], fixes = new Set();
+    const changed = k => {
+      const a = before[k], b = after[k];
+      return Math.abs(b - a) > 1e-9 * Math.max(1, Math.abs(a));
+    };
+    const delta = k => after[k] - before[k];
+    const res = r => RESOURCE_NAMES[r].toLowerCase();
+
+    for (const r of RESOURCES) {
+      if (changed('cap.' + r)) lines.push(`${fmtDelta(delta('cap.' + r))} ${CONTENT.stats['capacity.' + r].unit}`);
+      else if (r !== 'storage' && changed('room.' + r)) lines.push(`${fmtDelta(delta('room.' + r))} visitors/s ${res(r)} room`);
+      else if (r === 'storage' && changed('room.storage')) lines.push(`${fmtDelta(delta('room.storage'))} GB free`);
+      if (after['room.' + r] > before['room.' + r] * (1 + 1e-9)) fixes.add(r);
+    }
+    if (changed('visitors')) lines.push(`${fmtDelta(delta('visitors'))} visitors/s`);
+    if (changed('income')) lines.push(`${fmtDelta(delta('income'), fmtMoney)}/s`);
+    if (changed('signups')) lines.push(`${fmtDelta(delta('signups'))} subs/min`);
+    if (changed('decay')) {
+      lines.push(`${fmtDelta(delta('decay'))}${CONTENT.stats['health.decay'].unit} health decay`);
+      if (delta('decay') < 0) fixes.add('health');
+    }
+    for (const a of TAPS) {
+      if (changed('cd.' + a.id)) lines.push(`${Sim.tapName(a)}: ${fmtNum(after['cd.' + a.id])}s cooldown (was ${fmtNum(before['cd.' + a.id])}s)`);
+      if (('auto.' + a.id) in after && changed('auto.' + a.id)) lines.push(`${fmtDelta(delta('auto.' + a.id))}/min ${Sim.tapName(a).toLowerCase()}, automatic`);
+      a.onTap.forEach((op, i) => { const k = `burst.${a.id}.${i}`; if (op.op === 'burst' && changed(k)) lines.push(`${Sim.tapName(a)}: ${fmtDelta(delta(k))} visitors/s`); });
+    }
+    for (const d of SLIDERS) if (state.sliders[d.id] < d.max && !changed('visitors') && changed('slider.' + d.id))
+      lines.push(`${d.name}: ${fmtDelta(delta('slider.' + d.id))} visitors/s when on`);
+    for (const k in CONTENT.stats) if (('flag.' + k) in after && changed('flag.' + k) && after['flag.' + k] > 0) lines.push(CONTENT.stats[k].desc.replace(/^1 = /, ''));
+    return { lines, fixes, upkeep: upkeep1 - upkeep0 };
+  },
+};
+
+const CARD_REFRESH_MS = 250;
 
 const UI = {
   el: {},
+  cardsAt: 0,
 
   init() {
-    for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-label', 'load-text', 'load-bar',
+    for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name']) this.el[id] = $(id);
+    this.el.chipEls = {};
+    for (const r of RESOURCES) {
+      const c = document.createElement('span');
+      c.className = 'chip';
+      this.el.chips.appendChild(c);
+      this.el.chipEls[r] = c;
+    }
     this.el.version.textContent = 'v' + VERSION;
 
     this.el.actionBtns = {};
@@ -50,12 +116,12 @@ const UI = {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'upgrade';
-      btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div></div><div class="upgrade-cost"></div>`;
-      btn.addEventListener('click', () => Sim.buy(d.id));
+      btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div><div class="upgrade-desc"></div><div class="tag"></div></div><div class="upgrade-cost"></div>`;
+      btn.addEventListener('click', () => { if (Sim.buy(d.id)) this.cardsAt = 0; });
       this.el.upgrades.appendChild(btn);
       this.el.upgradeRows[d.id] = {
-        btn, name: btn.querySelector('.upgrade-name'),
-        effect: btn.querySelector('.upgrade-effect'), cost: btn.querySelector('.upgrade-cost'),
+        btn, name: btn.querySelector('.upgrade-name'), effect: btn.querySelector('.upgrade-effect'),
+        desc: btn.querySelector('.upgrade-desc'), tag: btn.querySelector('.tag'), cost: btn.querySelector('.upgrade-cost'),
       };
     }
   },
@@ -66,7 +132,7 @@ const UI = {
     this.el['url-domain'].textContent = st ? st.domain : 'yoursite.com';
     this.el['site-name'].textContent = st ? st.name : '';
     document.title = st ? `${st.name} · Uptime Tycoon` : 'Uptime Tycoon';
-    this.el.actionBtns.write.name.textContent = `Write a ${Sim.niche().post}`;
+    for (const a of TAPS) this.el.actionBtns[a.id].name.textContent = Sim.tapName(a);
   },
 
   render() {
@@ -77,21 +143,34 @@ const UI = {
     this.el.income.textContent = fmtMoney(L.income) + '/s';
     this.el.income.className = 'stat-label ' + (L.income < 0 ? 'bad' : 'good');
     this.el.visitors.textContent = fmtNum(L.served) + '/s';
-    this.el.dropped.textContent = L.dropped > 0.05 ? `${fmtNum(L.dropped)}/s dropped` : '';
+    const lost = L.dropped + L.bounced;
+    this.el.dropped.textContent = lost > 0.05 ? `${fmtNum(lost)}/s lost` : '';
     this.el.dropped.className = 'stat-label bad';
-    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts · rep ${Math.round(state.reputation * 100)}%`;
+    this.el.uptime.textContent = fmtPct(state.uptime);
+    this.el.uptime.className = 'stat-value ' + (state.uptime >= 0.999 ? 'good' : state.uptime >= 0.99 ? 'warn' : 'bad');
+    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${fmtNum(state.posts)} ${Sim.niche().post}s · rep ${Math.round(state.reputation * 100)}%`;
 
-    // Status
+    // Status: Healthy / Slow / Down (designdoc Module 7)
+    const slowAt = Sim.stat('latency.slowAt');
     let status = 'Healthy', cls = 'good';
-    if (L.down) { status = 'DOWN'; cls = 'bad'; }
-    else if (L.load > 1) { status = 'Overloaded'; cls = 'bad'; }
-    else if (L.load > 0.7 || state.health < 40) { status = 'Slow'; cls = 'warn'; }
+    if (L.down) { status = 'Down'; cls = 'bad'; }
+    else if (L.load > slowAt || state.health < 40) { status = 'Slow'; cls = L.load > 1 ? 'bad' : 'warn'; }
     this.el.status.textContent = status;
     this.el.status.className = 'stat-value ' + cls;
 
-    // Meters: load of the bottleneck resource
+    // Bottleneck indicator: the busiest resource's load, plus a chip per resource
     const loadPct = isFinite(L.load) ? L.load * 100 : 100;
-    this.el['load-label'].textContent = `${RESOURCE_NAMES[L.bottleneck] || 'Server'} load`;
+    const loadCls = v => v > 1 ? 'bad' : v > slowAt ? 'warn' : 'good';
+    this.el['load-label'].innerHTML = '';
+    this.el['load-label'].append('Bottleneck: ');
+    const bn = document.createElement('b');
+    bn.textContent = RESOURCE_NAMES[L.bottleneck] || 'Server';
+    this.el['load-label'].appendChild(bn);
+    for (const r of RESOURCES) {
+      const c = this.el.chipEls[r], v = L.loads[r];
+      c.textContent = `${RESOURCE_NAMES[r]} ${isFinite(v) ? Math.round(v * 100) + '%' : '∞'}`;
+      c.className = 'chip' + (r === L.bottleneck ? ' top ' + loadCls(v) : '');
+    }
     let detail;
     if (L.bottleneck === 'storage') detail = `${Sim.storageUsed().toFixed(2)} / ${fmtNum(Sim.stat('capacity.storage'))} GB`;
     else detail = `${fmtNum(L.visitors)} / ${fmtNum(L.load > 0 ? L.visitors / L.load : Infinity)} visitors/s`;
@@ -125,6 +204,7 @@ const UI = {
       r.btn.disabled = cd > 0;
       r.btn.style.opacity = cd > 0 ? 0.6 : 1;
       const burst = a.onTap.find(op => op.op === 'burst');
+      if (a.onTap.some(op => op.op === 'gain' && op.target === 'posts')) r.desc.textContent = `+${fmtNum(this.perPost())} visitors/s, for good`;
       if (a.onTap.some(op => op.op === 'gain' && op.target === 'health')) r.btn.classList.toggle('urgent', state.health < 25);
       if (burst) {
         const needs = burst.needs && burst.needs.subscribers && state.subscribers < burst.needs.subscribers;
@@ -132,8 +212,30 @@ const UI = {
       }
     }
 
-    // Upgrades; flag the ones that fix the current bottleneck
-    const bottleneck = L.load > 0.9 ? L.bottleneck : state.health < 40 ? 'health' : null;
+    // Upgrade cards: refreshed a few times a second (each one previews its purchase), and right after a buy
+    const now = performance.now();
+    const affordChanged = OWNABLE.some(d => this.el.upgradeRows[d.id].btn.disabled !== this.cardDisabled(d));
+    if (affordChanged || !(now - this.cardsAt < CARD_REFRESH_MS)) { this.cardsAt = now; this.renderCards(); }
+  },
+
+  /** Visitors/s one more post brings in right now: search + backlinks, after reputation and spikes. */
+  perPost() {
+    const rep = Sim.reputationMult() * Sim.stat('traffic.spike');
+    return (Sim.stat('traffic.perPost') * Sim.stat('traffic.organicMult') + Sim.stat('traffic.referralPerPost')) * rep;
+  },
+
+  cardDisabled(d) { return Sim.maxed(d.id) || !!Sim.lockedUntil(d) || state.money < Sim.upgradeCost(d.id); },
+
+  /** What is holding the site back: the busiest resource once it's slowing visitors, or health when it's low. */
+  currentBottleneck() {
+    const L = Sim.last;
+    if (L.load > Sim.stat('latency.slowAt')) return L.bottleneck;
+    if (state.health < 40) return 'health';
+    return null;
+  },
+
+  renderCards() {
+    const bottleneck = this.currentBottleneck();
     for (const d of OWNABLE) {
       const r = this.el.upgradeRows[d.id];
       r.btn.hidden = !Sim.available(d);
@@ -142,26 +244,36 @@ const UI = {
       const maxed = Sim.maxed(d.id);
       const lockedEra = Sim.lockedUntil(d);
       const cost = Sim.upgradeCost(d.id);
-      let name, effect;
+      const next = Sim.nextTier(d);
+      let name, desc;
       if (d.tiers) {
-        const cur = n ? d.tiers[n - 1].name : (d.baseName || 'None');
-        const next = Sim.nextTier(d);
-        name = `${d.name}: ${cur}`;
-        effect = next ? `Next: ${next.name} (${next.desc})` : 'Top tier';
+        name = `${d.name}: ${n ? d.tiers[n - 1].name : (d.baseName || 'None')}`;
+        desc = next ? `Next: ${next.name}` : 'Top tier';
       } else if (d.kind === 'oneoff') {
         name = d.name + (n ? ' ✓' : '');
-        effect = d.desc;
+        desc = d.desc;
       } else {
         name = `${d.name} (Lv ${n}${isFinite(max) ? '/' + max : ''})`;
-        effect = d.desc;
+        desc = d.desc;
+      }
+      const p = maxed ? null : Effects.preview(d);
+      let effect = '';
+      if (p) {
+        const parts = p.lines.length ? p.lines.slice() : [next ? next.desc : d.desc];
+        if (p.upkeep > 1e-9) parts.push(`${fmtMoney(p.upkeep)}/s upkeep`);
+        effect = parts.join(' · ');
       }
       r.name.textContent = name;
-      const fixes = !maxed && !lockedEra && bottleneck != null && resourcesFixedBy(d).has(bottleneck);
       r.effect.textContent = effect;
-      if (fixes) { const t = document.createElement('div'); t.className = 'tag'; t.textContent = 'Fixes your bottleneck'; r.effect.appendChild(t); }
+      r.effect.hidden = !effect;
+      r.desc.textContent = desc;
+      r.desc.hidden = !desc || desc === effect;
+      const fixes = !lockedEra && bottleneck != null && !!p && p.fixes.has(bottleneck);
+      r.tag.textContent = fixes ? `Fixes your bottleneck (${RESOURCE_NAMES[bottleneck].toLowerCase()})` : '';
+      r.tag.hidden = !fixes;
       r.btn.classList.toggle('fixes', fixes);
       r.cost.textContent = maxed ? (d.kind === 'oneoff' ? 'OWNED' : 'MAX') : lockedEra ? `Era ${lockedEra}` : fmtMoney(cost);
-      r.btn.disabled = maxed || !!lockedEra || state.money < cost;
+      r.btn.disabled = this.cardDisabled(d);
     }
   },
 };

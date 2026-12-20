@@ -45,6 +45,7 @@ const Save = {
     }
     if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
     if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
+    if (!(typeof s.uptime === 'number' && s.uptime >= 0 && s.uptime <= 1)) s.uptime = 1;
     if (!Array.isArray(s.mods)) s.mods = [];
     s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
     s.startup = Startup.clean(s.startup);

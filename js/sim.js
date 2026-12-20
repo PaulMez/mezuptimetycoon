@@ -16,6 +16,9 @@ const Sim = {
   /** The run's niche: an era 1 variant (the first one as a fallback before setup). */
   niche() { const vs = CONTENT.eras[0].variants; return vs.find(v => v.id === state.startup?.niche) || vs[0]; },
 
+  /** A tap's on-screen name: the post-writing tap uses the niche's word ("Write a recipe"). */
+  tapName(a) { return a.onTap?.some(op => op.op === 'gain' && op.target === 'posts') ? `Write a ${this.niche().post}` : a.name; },
+
   say(text) { this.messages.push(text); if (this.messages.length > 1) this.messages.shift(); },
 
   era(id) { return CONTENT.eras.find(e => e.id === id); },
@@ -69,6 +72,7 @@ const Sim = {
   metric(name) {
     if (name === 'earned') return state.totalEarned;
     if (name === 'storageLoad') return this.storageUsed() / this.stat('capacity.storage');
+    if (name === 'uptime') return state.uptime;
     return 0; // not measured yet: later tasks add sales, MRR, uptime...
   },
   meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
@@ -274,6 +278,7 @@ const Sim = {
     for (const r of RESOURCES) if (loads[r] > loads[bottleneck]) bottleneck = r;
     const load = loads[bottleneck];
     const down = state.health <= 0 || this.stat('site.up') <= 0;
+    state.uptime += ((down ? 0 : 1) - state.uptime) * Math.min(1, dt / this.stat('uptime.window'));
 
     // 5. Over 100% the excess is dropped; from 70% latency climbs and visitors bounce
     const through = down ? 0 : Math.min(1, 1 / load);
