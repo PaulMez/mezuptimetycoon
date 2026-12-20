@@ -198,7 +198,7 @@ tasks:
   - id: task-16
     name: Visual style, sound and haptics pass
     description: "Apply the chosen visual style (blocked on the user's inspiration references and abstract vs pixel art vs isometric decision) plus haptic tap feedback, purchase sounds and a crash alarm, keeping key controls in the bottom two thirds."
-    status: in-progress
+    status: done
     size: large
     priority: low
     dependencies: [task-15]
@@ -207,6 +207,7 @@ tasks:
     branch: meztui/task-16-visual-style-sound-and-haptics-p-eb49
     worktree_path: .meztui/worktrees/rex-eb49
     transcript: .meztui/transcripts/task-16-rex-211d17db.jsonl
+    completed_date: 2026-12-20T23:06:50Z
 
   # --- M5: Balancing tool (Module 6) ---
   - id: task-17
@@ -225,7 +226,7 @@ tasks:
   - id: task-18
     name: Tune eras 1 to 4 to target times
     description: "Use the balancing bot to tune costs and growth rates (g 1.07-1.15, x2 milestones at levels 10/25/50/100) so eras 1-4 hit 20 min / 2 h / 1 day targets and the next affordable thing is never >5 min away while active."
-    status: review
+    status: in-progress
     size: medium
     priority: low
     dependencies: [task-17, task-12]
@@ -234,7 +235,6 @@ tasks:
     branch: meztui/task-18-tune-eras-1-to-4-to-target-times-0ae9
     worktree_path: .meztui/worktrees/sol-0ae9
     transcript: .meztui/transcripts/task-18-sol-db99066d.jsonl
-    needs_you: Era times hit; 5-min next-buy fails late era 3/4. (a) merge + follow-up (b) keep tuning (c) relax rule · recommend (a)
 
   # --- M6: Eras 5 to 9 and prestige ---
   - id: task-19
