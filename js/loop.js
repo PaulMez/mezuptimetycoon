@@ -15,6 +15,7 @@ const Loop = {
     while (this.acc >= TICK_DT && ticks < MAX_TICKS_PER_FRAME) { Sim.tick(); this.acc -= TICK_DT; ticks++; }
     if (ticks === MAX_TICKS_PER_FRAME) this.acc = 0;
     UI.render();
+    TrafficMap.frame(elapsed);
     requestAnimationFrame(t => this.frame(t));
   },
 };

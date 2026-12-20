@@ -596,6 +596,32 @@ const UI = {
     return (Sim.stat('traffic.perPost') * Sim.stat('traffic.organicMult') + Sim.stat('traffic.referralPerPost')) * rep;
   },
 
+  /**
+   * Open a traffic-map component's upgrades: switch to the tab of its most useful row (buyable first,
+   * then the next one still to get) and scroll to it. Servers open the hosting cards once there are any to run.
+   */
+  openUpgrades(node) {
+    let target = null;
+    if (node.hosting && FLEET.some(m => Sim.hostingShown(m))) {
+      const cards = HOSTING.filter(m => Sim.hostingShown(m)).map(m => this.el.hostCards[m.id].card);
+      target = cards[cards.length - 1];
+    } else {
+      const rows = node.ups.map(id => Sim.def(id)).filter(d => d && Sim.available(d) && this.el.upgradeRows[d.id]);
+      const d = rows.find(x => !this.cardDisabled(x)) || rows.find(x => !Sim.maxed(x.id) && !Sim.lockedUntil(x)) || rows[0];
+      if (!d) return false;
+      this.tab = tabOf(d); this.cardsAt = 0; this.renderCards();
+      target = this.el.upgradeRows[d.id].btn;
+    }
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    clearTimeout(this.flashTimer);
+    this.flashed?.classList.remove('flash');
+    void target.offsetWidth; // restart the animation on a second tap
+    target.classList.add('flash');
+    this.flashed = target;
+    this.flashTimer = setTimeout(() => target.classList.remove('flash'), 1600);
+    return true;
+  },
+
   cardDisabled(d) { return Sim.maxed(d.id) || !!Sim.lockedUntil(d) || !!Sim.unmet(d) || state.money < Sim.upgradeCost(d.id); },
 
   /** What is holding the site back: the busiest resource once it's slowing visitors, or health when it's low. */
