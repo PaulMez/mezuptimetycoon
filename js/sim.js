@@ -160,13 +160,18 @@ const Sim = {
   maxed(id) { const d = this.def(id); return this.lvl(id) >= this.maxLevel(d); },
   /** Shown in the current era (not from a later era, not waiting on a later task). */
   available(d) { return d.era <= state.era && !d.planned; },
+  /** The first of a row's requires conditions that doesn't hold yet (null = none). */
+  unmet(d) { return (d.requires || []).find(c => !this.meets(c)) || null; },
+  /** Other rows of d's group (alternatives: owning one replaces the rest). */
+  rivals(d) { return d.group ? OWNABLE.filter(u => u.group === d.group && u !== d) : []; },
 
   buy(id) {
     const d = this.def(id);
-    if (!d || !this.available(d) || this.maxed(id) || this.lockedUntil(d)) return false;
+    if (!d || !this.available(d) || this.maxed(id) || this.lockedUntil(d) || this.unmet(d)) return false;
     const cost = this.upgradeCost(id);
     if (state.money < cost) return false;
     state.money -= cost;
+    for (const r of this.rivals(d)) if (state.upgrades[r.id]) { state.upgrades[r.id] = 0; this.say(`${d.name} replaces ${r.name}`); }
     state.upgrades[id] += 1;
     for (const op of d.onBuy || []) state[op.target] = op.value;
     this.dirty();
@@ -188,7 +193,7 @@ const Sim = {
     const t = {
       organic:  this.searchTraffic(),
       paid:     this.stat('traffic.paid'),
-      referral: this.stat('traffic.referralBase') + state.posts * this.stat('traffic.referralPerPost'),
+      referral: (this.stat('traffic.referralBase') + state.posts * this.stat('traffic.referralPerPost')) * this.stat('traffic.referralMult'),
       direct:   this.stat('traffic.directBase') + state.subscribers * this.stat('traffic.perSubscriber'),
     };
     for (const b of state.boosts) t[b.channel] += b.visitors;
@@ -202,19 +207,46 @@ const Sim = {
     const floor = this.stat('health.capFloor');
     return (floor + (1 - floor) * state.health / 100) * this.stat('site.up');
   },
-  /** Demand per hosting resource: req/s and MB/s. */
+  /** Demand per hosting resource: req/s and MB/s (plus database queries/s). */
   demand(visitors) {
-    return { compute: visitors * this.stat('perVisitor.compute'), bandwidth: visitors * this.stat('perVisitor.bandwidth') };
+    return { compute: visitors * this.stat('perVisitor.compute'), bandwidth: visitors * this.stat('perVisitor.bandwidth'),
+             database: visitors * this.stat('perVisitor.database') };
   },
-  /** Load per resource = demand / capacity (1 = full). cap: from capacity(). */
+  /** On the board in this era (CONTENT.resources[r].era). */
+  resourceActive(r) { return CONTENT.resources[r].era <= state.era; },
+  /** Resources with a load in this era. */
+  activeResources() {
+    if (this._activeEra !== state.era) { this._active = RESOURCES.filter(r => this.resourceActive(r)); this._activeEra = state.era; }
+    return this._active;
+  },
+  /** Share of served visitors who check out (the conversions of every checkout stream earning now). */
+  checkoutRate() { let s = 0; for (const m of this.streams()) if (m.checkout) s += this.stat(m.conversion); return s; },
+  /** Resource use per visitor: requests, MB, queries; checkout resources: writes per visitor (buyers x writes each). */
+  perVisitor(r) {
+    if (CONTENT.resources[r].checkout) return this.checkoutRate() * this.stat('perOrder.writes');
+    return CONTENT.stats['perVisitor.' + r] ? this.stat('perVisitor.' + r) : null;
+  },
+  /** Capacity of a database-side resource (queries/s, writes/s) after health. */
+  dbCapacity(r, f = this.capacityFactor()) { return this.stat('capacity.' + r) * f; },
+  /** Load per site resource = demand / capacity (1 = full); inactive ones are 0. cap: from capacity().
+      Checkout resources depend on how many are served: see checkoutLoad(). */
   loads(visitors, cap = this.capacity(this.demand(visitors))) {
     const d = this.demand(visitors);
     const ratio = (demand, c) => c > 0 ? demand / c : demand > 0 ? Infinity : 0;
-    return {
+    const out = {
       compute:   ratio(d.compute, cap.total.compute),
       bandwidth: ratio(d.bandwidth, cap.total.bandwidth),
       storage:   ratio(this.storageUsed(), this.stat('capacity.storage')),
+      database:  this.resourceActive('database') ? ratio(d.database, this.dbCapacity('database', cap.f)) : 0,
     };
+    for (const r of CHECKOUT_RESOURCES) out[r] = 0;
+    return out;
+  },
+  /** Load of a checkout resource when `served` visitors/s get through. */
+  checkoutLoad(r, served, f = this.capacityFactor()) {
+    if (!this.resourceActive(r)) return 0;
+    const demand = served * this.perVisitor(r), c = this.dbCapacity(r, f);
+    return c > 0 ? demand / c : demand > 0 ? Infinity : 0;
   },
 
   /* --- hosting models (designdoc Module 2) --- */
@@ -239,17 +271,30 @@ const Sim = {
     for (const m of FLEET) total += this.online(m.id) * m.capacity.compute;
     return total > 0 ? shared / total : 0;
   },
-  /** Raw capacity (before health) of the shared host and every server online. Cached: fleet changes call dirty(). */
+  /**
+   * Raw capacity (before health) of the shared host and every server online. Cached: fleet changes call dirty().
+   * CPU and RAM upgrades multiply compute everywhere. Without a load balancer traffic is split by DNS
+   * round-robin: the biggest machine gives all it has, every other one only lb.spread of its capacity.
+   */
   fixedCapacity() {
     if (this._fixed) return this._fixed;
-    const nf = this.noisyFactor();
+    const nf = this.noisyFactor(), spread = Math.min(1, this.stat('lb.spread'));
     const c = {};
     for (const r of HOSTING_RESOURCES) {
-      c[r] = this.stat('capacity.' + r) * nf;
-      for (const m of FLEET) c[r] += this.online(m.id) * m.capacity[r];
+      const shared = this.stat('capacity.' + r) * nf;
+      let total = shared, biggest = shared;
+      for (const m of FLEET) {
+        const n = this.online(m.id);
+        if (!n) continue;
+        total += n * m.capacity[r];
+        biggest = Math.max(biggest, m.capacity[r]);
+      }
+      c[r] = (biggest + spread * (total - biggest)) * (r === 'compute' ? this.stat('servers.computeMult') : 1);
     }
     return (this._fixed = c);
   },
+  /** Can hosting model m be switched on? Its requires conditions (on-demand needs a load balancer). */
+  hostingUnmet(m) { return (m.requires || []).find(c => !this.meets(c)) || null; },
   /** On-demand instances needed to hold targetLoad, before the cap. */
   onDemandWanted(demand, fixedEff, f) {
     const m = this.hostingOf('ondemand');
@@ -330,7 +375,7 @@ const Sim = {
   /** On-demand: the most instances autoscaling may run. */
   setOnDemandCap(n) {
     const m = this.hostingOf('ondemand');
-    if (!m || (n > state.fleet.odCap && m.era > state.era)) return false;
+    if (!m || (n > state.fleet.odCap && (m.era > state.era || this.hostingUnmet(m)))) return false;
     state.fleet.odCap = Math.max(0, Math.floor(n));
     return true;
   },
@@ -347,6 +392,7 @@ const Sim = {
     state.fleet.repairs.push({ model: m.id, remaining: m.failures.repair });
     this.dirty();
     this.say(`Hardware failure! A ${m.name.toLowerCase()} is offline for ${fmtDuration(m.failures.repair)}`);
+    if (m.failures.event) Events.fire(m.failures.event);
     return true;
   },
   /** Finish every order and repair now (debug panel). */
@@ -428,12 +474,14 @@ const Sim = {
     if (this._upkeep == null) this._upkeep = upkeepOf(state.upgrades);
     return this._upkeep;
   },
-  sliderCost(d) { return d.costPerSec * (state.sliders[d.id] || 0); },
+  sliderCost(d) { return d.costPerSec * (state.sliders[d.id] || 0) * (d.costStat ? this.stat(d.costStat) : 1); },
   burstSize(op) {
     let v = Math.max(op.min || 0, this.searchTraffic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
     if (op.scaleStat) v *= this.stat(op.scaleStat);
     return v;
   },
+  /** Seconds left on a tap's timed effect (op 'mod'), 0 if it isn't running. */
+  modLeft(id) { return state.mods.find(m => m.source === 'tap:' + id)?.remaining || 0; },
   cooldownOf(a) { return a.cooldown * (CONTENT.stats['cooldown.' + a.id] ? this.stat('cooldown.' + a.id) : 1); },
 
   /* --- actions --- */
@@ -467,6 +515,12 @@ const Sim = {
         state[op.target] = Math.min(op.max ?? Infinity, state[op.target] + op.value);
         // Each post is a feature release: tech debt builds until a refactor clears it
         if (op.target === 'posts') { state.techDebt = Math.min(this.stat('techDebt.max'), state.techDebt + this.stat('techDebt.perPost') * op.value); this.dirty(); }
+      } else if (op.op === 'mod') {
+        const source = 'tap:' + a.id, live = state.mods.find(m => m.source === source);
+        if (live) live.remaining = op.duration;
+        else state.mods.push({ source, name: this.tapName(a), effects: op.effects.map(m => ({ ...m })), remaining: op.duration });
+        this.dirty();
+        if (!auto) this.say(`${this.tapName(a)}: ${a.desc}`);
       } else if (op.op === 'burst') {
         const v = this.burstSize(op);
         state.boosts.push({ source: a.id, channel: op.channel, visitors: v, remaining: op.duration });
@@ -636,9 +690,10 @@ const Sim = {
     this.stepFleet(dt, demand);
     const cap = this.capacity(demand);
     const loads = this.loads(visitors, cap);
-    let bottleneck = RESOURCES[0];
-    for (const r of RESOURCES) if (loads[r] > loads[bottleneck]) bottleneck = r;
-    const load = loads[bottleneck];
+    const active = this.activeResources();
+    // The site's load (latency, bounce, drops) is its busiest site resource; checkout resources only cap orders
+    let load = 0;
+    for (const r of active) if (!CONTENT.resources[r].checkout && loads[r] > load) load = loads[r];
     const down = state.health <= 0 || this.stat('site.up') <= 0;
     state.uptime += ((down ? 0 : 1) - state.uptime) * Math.min(1, dt / this.stat('uptime.window'));
     // Decay: the search audience keeps growing while the site is up, so capacity that was fine
@@ -657,6 +712,16 @@ const Sim = {
     const dropped = visitors * (1 - through);
     const bounced = visitors * through * bounce;
 
+    // Checkout: every order writes to the database. Over 100% the excess checkouts fail
+    let checkoutThrough = 1;
+    for (const r of CHECKOUT_RESOURCES) {
+      loads[r] = this.checkoutLoad(r, served, cap.f);
+      if (loads[r] > 1) checkoutThrough = Math.min(checkoutThrough, 1 / loads[r]);
+    }
+    const ordersTried = served * this.checkoutRate();
+    let bottleneck = active[0];
+    for (const r of active) if (loads[r] > loads[bottleneck]) bottleneck = r;
+
     // Served visitors write logs that fill the disk, and some subscribe
     state.logsGB += served * this.stat('storage.perVisitor') * dt;
     state.subscribers += served * this.stat('newsletter.signupRate') * dt;
@@ -666,9 +731,10 @@ const Sim = {
     const streams = {};
     let revenue = 0;
     for (const m of this.streams()) {
-      streams[m.id] = served * this.streamRate(m);
+      const ok = m.checkout ? checkoutThrough : 1;
+      streams[m.id] = served * this.streamRate(m) * ok;
       revenue += streams[m.id];
-      if (m.counts) state.tally[m.counts] += served * this.stat(m.conversion) * dt;
+      if (m.counts) state.tally[m.counts] += served * this.stat(m.conversion) * ok * dt;
     }
     // Upkeep and the hosting bill: never more than revenue
     const hosting = this.hostingBill(demand, cap);
@@ -694,6 +760,7 @@ const Sim = {
 
     this.last = {
       traffic, visitors, demand: visitors, served, dropped, bounced, loads, bottleneck, load, down,
+      topLoad: loads[bottleneck], orders: ordersTried * checkoutThrough, ordersFailed: ordersTried * (1 - checkoutThrough),
       latency: down ? Infinity : latency, bounce,
       revenue, streams, upkeep, upkeepPaid, trickle, adSpend, hosting, cap,
       income: trickle + revenue - upkeepPaid - adSpend,

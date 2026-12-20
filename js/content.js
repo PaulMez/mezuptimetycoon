@@ -24,6 +24,8 @@
                              { op:'gain', target:'posts'|'health', value, max? }
                              { op:'burst', channel, duration, min?, perOrganic?, perSubscriber?,
                                scaleStat?, needs?: { subscribers }, needsMsg? }
+                             { op:'mod', duration, effects }  modifiers for duration s (tapping again
+                               while it runs restarts the clock, it doesn't stack)
                              channel: 'organic'|'referral'|'direct'|'paid', the traffic source
                              the burst counts as (reputation multiplies organic and referral)
                              A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
@@ -36,8 +38,14 @@
              kind 'oneoff'   bought once. cost, upkeep ($/s), effects
              onBuy (levelled/oneoff): [{ op:'set', target, value }] run on each purchase
                              (e.g. a refactor clears tech debt). target: one of BUY_TARGETS.
-             kind 'slider'   ongoing setting min..max by step; tapping cycles it.
-                             costPerSec and effects scale with the setting.
+                             levelled and oneoff rows may have
+                               requires: [conditions] that must hold before it can be bought
+                               group: rows sharing a group are alternatives: buying one removes the
+                                      others (no refund), e.g. payment providers
+             kind 'slider'   ongoing setting min..max by step; tapping cycles it. start (default min).
+                             costPerSec and effects scale with the setting; costStat: a stat that
+                             multiplies the cost. labels: one name per setting (min first).
+                             show: [{ stat, label }] numbers the button shows (a price slider's $).
              upkeep ($/s) is charged every tick, but never more than the revenue that
              tick: net income never drops below the trickle (designdoc Module 2).
              validateContent() checks income.trickle beats the starting setup's upkeep.
@@ -57,6 +65,12 @@
    revenueModels  id: { name, conversion, value, counts? } or { name, planned: 'task-NN' }.
              revenue/s from a model = served/s x stat[conversion] x stat[value].
              counts: a metric that tallies conversions (e.g. 'sales' for the era 2 gate).
+             checkout: true -> each conversion writes perOrder.writes to the database at checkout;
+                       the 'checkout' resources cap these conversions (failed checkouts earn nothing).
+
+   resources id: { name, short? (chip label), era, checkout? }: what the throughput sim loads each tick. Each needs a stat
+             capacity.<id>. Demand per visitor: perVisitor.<id>; checkout resources: the checkout
+             conversions x perOrder.writes. Site resources throttle every visitor; checkout ones only orders.
 
    progression  costStep (era n content costs ~costStep^(n-1) x era 1's: the ~1,000x step),
              launchBase ($ to leave era 1), daySeconds (one game day: 'a day' and 'a month' metrics
@@ -71,6 +85,7 @@
                         | { type:'countdown', every }   a clock that restarts when the event ends
                           (renewals); always on the forecast strip
                         | { type:'scheduled', every, first? }  known waves on a fixed cadence
+                        | { type:'external' }   fired by a sim mechanic (hosting failures.event)
              requires:  conditions that must all hold before the event can happen at all
              warning:   seconds, [min, max] or 'meter' (the forecast shows the metric instead)
                         Random and scheduled events sit on the forecast strip for this long before
@@ -108,7 +123,8 @@
                                    e.g. management burden on health.decay), refund (share of upfront back on release),
                                    locked (true = can't be released), failures: { mtbf, repair } (s): hardware
                                    failure eligibility; each server online fails on average every mtbf seconds and
-                                   is offline for repair seconds
+                                   is offline for repair seconds; event: an external event fired by each failure
+               requires    conditions to turn it on (on-demand needs a load balancer)
                billing 'ondemand'  instances start themselves to hold targetLoad, up to the cap the player sets.
                                    running ($/s per instance while it runs), spinUp (s), capacity per instance
                billing 'serverless' takes whatever load is left above targetLoad, no limit. perRequest ($),
@@ -128,6 +144,7 @@ const CONTENT = {
     'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
     'traffic.referralBase':{ base: 0.1, unit: 'visitors/s', desc: 'Visitors from links on other sites' },
     'traffic.referralPerPost':{ base: 0.02, unit: 'visitors/s', desc: 'Backlink traffic each post earns' },
+    'traffic.referralMult':{ base: 1,   unit: 'x',          desc: 'Multiplier on referral traffic (affiliate program)' },
     'traffic.directBase': { base: 0.1,  unit: 'visitors/s', desc: 'Visitors who type the address' },
     'traffic.perSubscriber':{ base: 0.01, unit: 'visitors/s', desc: 'Returning visits each subscriber makes' },
     'traffic.spike':      { base: 1,    unit: 'x',          desc: 'Multiplier on all traffic (events)' },
@@ -150,6 +167,16 @@ const CONTENT = {
     'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space; load = posts + logs / capacity' },
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
     'storage.perVisitor': { base: 0.000005, unit: 'GB',     desc: 'Log data each served visitor writes' },
+    // Era 3: the database. Reads per visitor; caches cut them
+    'capacity.database':  { base: 1000, unit: 'queries/s',  desc: 'Queries the database can answer (flat files to start)' },
+    'perVisitor.database':{ base: 4,    unit: 'queries',    desc: 'Database reads each visitor causes' },
+    // Era 4: checkout writes. Every order writes to the database; caches don't help, only a bigger primary and leaner writes
+    'capacity.writes':    { base: 30,   unit: 'writes/s',   desc: 'Writes the database primary can commit' },
+    'perOrder.writes':    { base: 4,    unit: 'writes',     desc: 'Writes each order makes (stock, order, payment, email)' },
+    // Servers and load balancing (eras 2 and 4)
+    'servers.computeMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on the compute of the shared host and every server (CPU and RAM)' },
+    'lb.spread':          { base: 0.7,  unit: 'share',      desc: 'Share of its capacity each server after the biggest gives (DNS round-robin; 1 with a load balancer)' },
+    'lb.healthChecks':    { base: 0,    unit: 'flag',       desc: '1 = dead servers are pulled out of rotation automatically' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
     'shared.speed':       { base: 1,    unit: 'x',          desc: 'Share of its capacity the shared host delivers (noisy neighbours)' },
     'uptime.window':      { base: 86400, unit: 's',         desc: 'Uptime % is a rolling average over about this long' },
@@ -166,6 +193,7 @@ const CONTENT = {
     'affiliate.value':    { base: 25,   unit: '$',          desc: 'Era 3: commission per affiliate purchase' },
     'orders.conversion':  { base: 0.03, unit: 'share',      desc: 'Era 4: share of served visitors who place an order' },
     'orders.basket':      { base: 60,   unit: '$',          desc: 'Era 4: average basket size' },
+    'ads.costMult':       { base: 1,    unit: 'x',          desc: 'Multiplier on what paid ads cost (rising cost per click)' },
     // Audience
     'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
     'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
@@ -204,7 +232,7 @@ const CONTENT = {
     { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
       cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
     { id: 'ads', kind: 'slider', era: 1, cat: 'growth', name: 'Paid ads', desc: 'Toggle: buy visitors',
-      min: 0, max: 1, step: 1, costPerSec: 0.15, effects: [{ stat: 'traffic.paid', op: 'add', value: 2 }] },
+      min: 0, max: 1, step: 1, costPerSec: 0.15, costStat: 'ads.costMult', effects: [{ stat: 'traffic.paid', op: 'add', value: 2 }] },
 
     // --- Network ---
     { id: 'bandwidth', kind: 'levelled', era: 1, cat: 'network', name: 'Bandwidth plan', desc: '+2 MB/s bandwidth',
@@ -265,6 +293,123 @@ const CONTENT = {
     // --- Team (automation) ---
     { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 30s (each level)',
       baseCost: 100, growth: 1.25, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 30 }] },
+
+    /* ---------- Era 2: Side Hustle (e-book sales; costs ~1,000x era 1) ---------- */
+    { id: 'sale', kind: 'tap', era: 2, cat: 'growth', name: 'Run a sale', desc: '45s: +80% buyers, -20% price',
+      cooldown: 120, onTap: [{ op: 'mod', duration: 45, effects: [
+        { stat: 'sales.conversion', op: 'pct', value: 0.8 }, { stat: 'sales.price', op: 'pct', value: -0.2 },
+        { stat: 'orders.conversion', op: 'pct', value: 0.8 }, { stat: 'orders.basket', op: 'pct', value: -0.2 }] }] },
+    { id: 'price', kind: 'slider', era: 2, cat: 'growth', name: 'Pricing', desc: 'Tap to change your prices',
+      min: -2, max: 2, step: 1, start: 0, costPerSec: 0,
+      labels: ['Bargain', 'Cheap', 'Standard', 'Premium', 'Luxury'],
+      show: [{ stat: 'sales.price', label: 'each' }, { stat: 'sales.conversion', label: 'buy' }],
+      effects: [{ stat: 'sales.price', op: 'pct', value: 0.25 }, { stat: 'sales.conversion', op: 'pct', value: -0.15 },
+                { stat: 'orders.basket', op: 'pct', value: 0.15 }, { stat: 'orders.conversion', op: 'pct', value: -0.1 }] },
+    // Payment providers (designdoc Module 4b): one at a time, buying another replaces it
+    { id: 'paypail', kind: 'oneoff', era: 2, cat: 'growth', group: 'payments', name: 'PayPail button',
+      desc: 'Easiest setup: +15% buyers, but 5% fees and the odd frozen account',
+      cost: 600, upkeep: 0, effects: [{ stat: 'sales.conversion', op: 'pct', value: 0.15 }, { stat: 'sales.price', op: 'pct', value: -0.05 }] },
+    { id: 'stryp', kind: 'oneoff', era: 2, cat: 'growth', group: 'payments', name: 'Stryp checkout',
+      desc: 'Smooth card checkout: +35% buyers, 3% fees',
+      cost: 8000, upkeep: 0, effects: [
+        { stat: 'sales.conversion', op: 'pct', value: 0.35 }, { stat: 'sales.price', op: 'pct', value: -0.03 },
+        { stat: 'orders.conversion', op: 'pct', value: 0.1 }, { stat: 'orders.basket', op: 'pct', value: -0.03 }] },
+    { id: 'shopifly', kind: 'oneoff', era: 2, cat: 'growth', group: 'payments', name: 'Shopifly store',
+      desc: 'A hosted store in one tap: +60% buyers, but a monthly fee and an 8% cut',
+      cost: 30000, upkeep: 4, effects: [
+        { stat: 'sales.conversion', op: 'pct', value: 0.6 }, { stat: 'sales.price', op: 'pct', value: -0.08 },
+        { stat: 'orders.conversion', op: 'pct', value: 0.25 }, { stat: 'orders.basket', op: 'pct', value: -0.08 }] },
+    { id: 'abtest', kind: 'levelled', era: 2, cat: 'growth', name: 'A/B tests', desc: '+10% buyers (every product)',
+      baseCost: 3000, growth: 1.3, maxLevel: 10, upkeep: 0.2, effects: [
+        { stat: 'sales.conversion', op: 'pct', value: 0.1 }, { stat: 'affiliate.conversion', op: 'pct', value: 0.1 },
+        { stat: 'orders.conversion', op: 'pct', value: 0.1 }] },
+    { id: 'googleads', kind: 'levelled', era: 2, cat: 'growth', name: 'Goggle Ads campaigns', desc: '+200% visitors from paid ads, +100% ad cost',
+      baseCost: 2500, growth: 1.35, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 2 }, { stat: 'ads.costMult', op: 'pct', value: 1 }] },
+    { id: 'imageopt', kind: 'levelled', era: 2, cat: 'network', name: 'Image optimisation', desc: '-10% data per visitor',
+      baseCost: 1500, growth: 1.4, maxLevel: 5, upkeep: 0.1, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.1 }] },
+    { id: 'lazyload', kind: 'levelled', era: 2, cat: 'code', name: 'Lazy loading', desc: '-8% data and -4% requests per visitor',
+      baseCost: 4000, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [
+        { stat: 'perVisitor.bandwidth', op: 'pct', value: -0.08 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.04 }] },
+    { id: 'cpuram', kind: 'levelled', era: 2, cat: 'compute', name: 'CPU and RAM upgrade', desc: '+15% compute on every server (vertical scaling)',
+      baseCost: 2000, growth: 1.15, upkeep: 0.3, effects: [{ stat: 'servers.computeMult', op: 'pct', value: 0.15 }] },
+
+    /* ---------- Era 3: Content Empire (the database appears; costs ~1,000x era 2) ---------- */
+    { id: 'guestpost', kind: 'tap', era: 3, cat: 'growth', name: 'Pitch a guest post', desc: 'Backlink burst for 40s',
+      cooldown: 120, onTap: [{ op: 'burst', channel: 'referral', duration: 40, min: 30, perOrganic: 3 }] },
+    { id: 'cachettl', kind: 'slider', era: 3, cat: 'data', name: 'Cache aggressiveness', desc: 'Tap: longer caching',
+      min: 0, max: 3, step: 1, costPerSec: 0,
+      labels: ['Off', 'Short', 'Long', 'Aggressive'],
+      show: [{ stat: 'perVisitor.database', label: 'queries' }, { stat: 'affiliate.conversion', label: 'buy' }],
+      // Faster, but stale pages (old prices, sold-out stock) lose some buyers (designdoc Module 4 sliders)
+      effects: [{ stat: 'perVisitor.database', op: 'pct', value: -0.2 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.08 },
+                { stat: 'affiliate.conversion', op: 'pct', value: -0.05 }, { stat: 'orders.conversion', op: 'pct', value: -0.05 }] },
+    { id: 'database', kind: 'levelled', era: 3, cat: 'data', name: 'Database', baseName: 'Flat files',
+      tiers: [
+        { name: 'SQL on the web server', era: 3, cost: 5e4, upkeep: 5, desc: '+3K queries/s',
+          effects: [{ stat: 'capacity.database', op: 'add', value: 3000 }] },
+        { name: 'Dedicated database server', era: 3, cost: 2e6, upkeep: 60, desc: '+25K queries/s, +20 writes/s',
+          effects: [{ stat: 'capacity.database', op: 'add', value: 25000 }, { stat: 'capacity.writes', op: 'add', value: 20 }] },
+        { name: 'Managed database (AWZ)', era: 4, cost: 5e7, upkeep: 2000, desc: '+300K queries/s, +150 writes/s',
+          effects: [{ stat: 'capacity.database', op: 'add', value: 300000 }, { stat: 'capacity.writes', op: 'add', value: 150 }] },
+      ] },
+    { id: 'pagecache', kind: 'levelled', era: 3, cat: 'data', name: 'Page cache', desc: '-15% database queries per visitor',
+      baseCost: 1e5, growth: 1.6, maxLevel: 5, upkeep: 2, effects: [
+        { stat: 'perVisitor.database', op: 'pct', value: -0.15 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.05 }] },
+    { id: 'queryopt', kind: 'levelled', era: 3, cat: 'code', name: 'Query optimisation', desc: '-8% database queries per visitor',
+      baseCost: 3e5, growth: 1.3, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.92 }] },
+    { id: 'plugins', kind: 'levelled', era: 3, cat: 'code', name: 'CMS plugins',
+      desc: '+15% affiliate buyers, but +10% requests and +10% queries per visitor',
+      baseCost: 2e5, growth: 1.25, upkeep: 1, effects: [
+        { stat: 'affiliate.conversion', op: 'pct', value: 0.15 },
+        { stat: 'perVisitor.compute', op: 'pct', value: 0.1 }, { stat: 'perVisitor.database', op: 'pct', value: 0.1 }] },
+    { id: 'contentstrategy', kind: 'levelled', era: 3, cat: 'growth', name: 'Content strategy', desc: '+50% traffic per post',
+      baseCost: 4e5, growth: 1.2, upkeep: 2, effects: [
+        { stat: 'traffic.perPost', op: 'pct', value: 0.5 }, { stat: 'traffic.referralPerPost', op: 'pct', value: 0.5 }] },
+    { id: 'affiliatedeals', kind: 'levelled', era: 3, cat: 'growth', name: 'Better affiliate deals', desc: '+20% commission',
+      baseCost: 3e5, growth: 1.2, upkeep: 0, effects: [{ stat: 'affiliate.value', op: 'pct', value: 0.2 }] },
+    { id: 'mailmonkey', kind: 'oneoff', era: 3, cat: 'growth', name: 'MailMonkey email list',
+      desc: '+100% signups, subscribers visit 50% more often', cost: 1.5e5, upkeep: 8, effects: [
+        { stat: 'newsletter.signupRate', op: 'pct', value: 1 }, { stat: 'traffic.perSubscriber', op: 'pct', value: 0.5 }] },
+    { id: 'metabook', kind: 'levelled', era: 3, cat: 'growth', name: 'MetaBook Ads', desc: 'Cheap clicks: +1,000% ad visitors, +400% ad cost',
+      baseCost: 5e5, growth: 1.3, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 10 }, { stat: 'ads.costMult', op: 'pct', value: 4 }] },
+
+    /* ---------- Era 4: Online Store (horizontal scaling, CDN, checkout writes; costs ~1,000x era 3) ---------- */
+    { id: 'loadbalancer', kind: 'levelled', era: 4, cat: 'compute', name: 'Load balancer', baseName: 'None (DNS round-robin)',
+      tiers: [
+        { name: 'Load balancer', era: 4, cost: 5e7, upkeep: 500, desc: 'Every server gives full capacity; dead ones are pulled out',
+          effects: [{ stat: 'lb.spread', op: 'add', value: 0.3 }, { stat: 'lb.healthChecks', op: 'add', value: 1 }] },
+        { name: 'Global load balancer', era: 4, cost: 3e9, upkeep: 8000, desc: '+10% server compute, +5% orders (no lost carts)',
+          effects: [{ stat: 'lb.spread', op: 'add', value: 0.3 }, { stat: 'lb.healthChecks', op: 'add', value: 1 },
+                    { stat: 'servers.computeMult', op: 'pct', value: 0.1 }, { stat: 'orders.conversion', op: 'pct', value: 0.05 }] },
+      ] },
+    { id: 'cdn', kind: 'oneoff', era: 4, cat: 'network', name: 'Cloudflair CDN',
+      desc: 'Static files from the edge: -60% data and -20% requests per visitor, faster pages',
+      cost: 1e8, upkeep: 1000, effects: [
+        { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.4 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.2 },
+        { stat: 'latency.base', op: 'pct', value: -0.3 }] },
+    { id: 'cdnregions', kind: 'levelled', era: 4, cat: 'network', name: 'CDN regions', desc: '-8% data per visitor, faster pages',
+      requires: [{ upgrade: 'cdn', gte: 1 }],
+      baseCost: 2e8, growth: 1.25, upkeep: 200, effects: [
+        { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.92 }, { stat: 'latency.base', op: 'pct', value: -0.03 }] },
+    { id: 'reddish', kind: 'levelled', era: 4, cat: 'data', name: 'Reddish in-memory cache', desc: '-20% database reads (not checkout writes)',
+      baseCost: 8e7, growth: 1.15, upkeep: 300, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.8 }] },
+    { id: 'dbprimary', kind: 'levelled', era: 4, cat: 'data', name: 'Bigger database primary', desc: '+25 writes/s (until sharding in era 7)',
+      baseCost: 3e7, growth: 1.12, upkeep: 400, effects: [{ stat: 'capacity.writes', op: 'add', value: 25 }] },
+    { id: 'writetuning', kind: 'levelled', era: 4, cat: 'code', name: 'Batch and index writes', desc: '-10% writes per order',
+      baseCost: 1.5e8, growth: 1.35, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perOrder.writes', op: 'mult', value: 0.9 }] },
+    { id: 'hostedcheckout', kind: 'oneoff', era: 4, cat: 'growth', name: 'Stryp hosted checkout',
+      desc: 'Payment happens on Stryp\'s page: -25% writes per order, +10% orders, 2.9% fee',
+      cost: 2e8, upkeep: 0, effects: [
+        { stat: 'perOrder.writes', op: 'pct', value: -0.25 }, { stat: 'orders.conversion', op: 'pct', value: 0.1 },
+        { stat: 'orders.basket', op: 'pct', value: -0.029 }] },
+    { id: 'upsells', kind: 'levelled', era: 4, cat: 'growth', name: 'Upsells and bundles', desc: '+10% basket size',
+      baseCost: 1e8, growth: 1.2, upkeep: 0, effects: [{ stat: 'orders.basket', op: 'pct', value: 0.1 }] },
+    { id: 'affiliateprogram', kind: 'levelled', era: 4, cat: 'growth', name: 'Affiliate program',
+      desc: '+50% referral traffic, pays out 3% of revenue',
+      baseCost: 1.5e8, growth: 1.4, maxLevel: 5, upkeep: 0, effects: [
+        { stat: 'traffic.referralMult', op: 'pct', value: 0.5 }, { stat: 'revenue.mult', op: 'pct', value: -0.03 }] },
+    { id: 'monitoring', kind: 'levelled', era: 4, cat: 'reliability', name: 'Monitoring and alerts', desc: '+20% warning before waves',
+      baseCost: 6e7, growth: 1.5, maxLevel: 5, upkeep: 100, effects: [{ stat: 'events.warningMult', op: 'pct', value: 0.2 }] },
   ],
 
   // Nine eras (designdoc Module 3). advanceWhen = the gate to leave this era (task-11).
@@ -287,7 +432,7 @@ const CONTENT = {
       revenueModel: 'affiliate', bottleneck: 'database', targetTime: 2 * 3600,
       advanceWhen: [{ metric: 'visitorsPerDay', gte: 10000 }] },
     { id: 4, name: 'Online Store', business: 'Single store selling physical goods', earnsFrom: 'Orders x basket size',
-      revenueModel: 'orders', bottleneck: 'checkoutWrites', targetTime: 86400,
+      revenueModel: 'orders', bottleneck: 'writes', targetTime: 86400,
       advanceWhen: [{ metric: 'revenuePerMonth', gte: 10000 }] },
     { id: 5, name: 'Marketplace', business: 'Booking marketplace with a mobile app', earnsFrom: 'Commission per booking',
       revenueModel: 'commission', bottleneck: 'queue', targetTime: 3 * 86400,
@@ -311,11 +456,22 @@ const CONTENT = {
     adViews:      { name: 'Ad views',        conversion: 'revenue.conversion',   value: 'revenue.value' },
     sales:        { name: 'E-book sales',    conversion: 'sales.conversion',     value: 'sales.price', counts: 'sales' },
     affiliate:    { name: 'Affiliate links', conversion: 'affiliate.conversion', value: 'affiliate.value' },
-    orders:       { name: 'Store orders',    conversion: 'orders.conversion',    value: 'orders.basket', counts: 'orders' },
+    orders:       { name: 'Store orders',    conversion: 'orders.conversion',    value: 'orders.basket', counts: 'orders', checkout: true },
     commission:   { name: 'Booking commission', planned: 'M6' },
     mrr:          { name: 'Subscriptions (MRR)', planned: 'M6' },
     platformFees: { name: 'Platform fees',   planned: 'M6' },
     cloud:        { name: 'Cloud services',  planned: 'M6' },
+  },
+
+  // Resources the throughput sim checks every tick (designdoc Module 2): load = demand / capacity.
+  // A resource joins the board in its era; before that it has no load.
+  resources: {
+    compute:   { name: 'Compute',   era: 1 },
+    bandwidth: { name: 'Bandwidth', era: 1 },
+    storage:   { name: 'Storage',   era: 1 },
+    database:  { name: 'Database',  era: 3 },
+    // checkout: only buyers need it. Over 100% their checkouts fail (orders lost); everyone else is still served
+    writes:    { name: 'Checkout writes', short: 'Checkout', era: 4, checkout: true },
   },
 
   // Era gates and the cost step between eras (designdoc Module 6 'Cost and output curves')
@@ -344,10 +500,11 @@ const CONTENT = {
         desc: 'A whole rented machine', pros: 'Lots of power per dollar', cons: 'Setup fee, slow to provision, hardware fails',
         upfront: 1e6, running: 24, delay: [900, 2700], capacity: { compute: 6000, bandwidth: 1500 }, refund: 0,
         effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }],
-        failures: { mtbf: 4 * 3600, repair: 300 } },
+        failures: { mtbf: 4 * 3600, repair: 300, event: 'deadserver' } },
       { id: 'ondemand', name: 'Cloud on-demand', brand: 'AWZ', era: 4, billing: 'ondemand',
         desc: 'Instances that start themselves when load climbs', pros: 'Scales in seconds, pay only while running',
         cons: 'Dearest per unit; surprise bills in spikes',
+        requires: [{ upgrade: 'loadbalancer', gte: 1 }], // autoscaled instances sit behind a load balancer
         running: 2000, spinUp: 10, capacity: { compute: 40000, bandwidth: 10000 } },
       { id: 'reserved', name: 'Cloud reserved', brand: 'AWZ', era: 5, billing: 'flat',
         desc: 'Commit to cloud capacity up front', pros: 'Cheapest cloud for your steady baseline',
@@ -362,13 +519,13 @@ const CONTENT = {
         cons: 'Very high upfront, days to arrive, failures are yours',
         upfront: 1e18, running: 40000, delay: [3600, 3 * 3600], capacity: { compute: 4e7, bandwidth: 1e7 }, refund: 0.5,
         effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }],
-        failures: { mtbf: 2 * 3600, repair: 1800 } },
+        failures: { mtbf: 2 * 3600, repair: 1800, event: 'deadserver' } },
       { id: 'owndc', name: 'Own data centre', brand: 'Your own', era: 9, billing: 'flat',
         desc: 'Build a data centre, one hall at a time', pros: 'Lowest cost of all at endgame scale',
         cons: 'Enormous build cost, weeks per hall, power limits',
         upfront: 1e24, running: 1.6e6, delay: [6 * 3600, 12 * 3600], capacity: { compute: 4e9, bandwidth: 1e9 }, refund: 0.3,
         effects: [{ stat: 'health.decay', op: 'add', value: 0.05 }],
-        failures: { mtbf: 3600, repair: 3600 } },
+        failures: { mtbf: 3600, repair: 3600, event: 'deadserver' } },
     ],
   },
 
@@ -396,6 +553,8 @@ const CONTENT = {
         { upgrade: 'bandwidth', hint: 'Bandwidth to serve it' },
         { upgrade: 'gzip', hint: 'Smaller pages' },
         { upgrade: 'hosting', hint: 'Compute to serve it' },
+        { upgrade: 'cdn', hint: 'A CDN soaks up the data' },
+        { upgrade: 'pagecache', hint: 'Cached pages spare the database' },
         { upgrade: 'social', duration: 0.1, hint: 'Shares keep it going (+10% duration a level)' },
       ],
       responses: [{ id: 'staticMode', name: 'Enable static mode', when: 'both', duration: 'event',
@@ -435,6 +594,52 @@ const CONTENT = {
       requires: [{ metric: 'sharedShare', gte: 0.25 }],
       warning: 0, duration: [30, 90],
       effects: [{ stat: 'shared.speed', op: 'mult', value: 0.7 }] },
+
+    // Era 2: PayPail's con (designdoc Module 4b)
+    { id: 'frozen', name: 'PayPail froze your account', icon: '🧊', era: 2,
+      desc: 'Nobody can pay until you sort it out: no e-book sales',
+      trigger: { type: 'random', meanInterval: 2 * 3600, minGap: 30 * 60 },
+      requires: [{ upgrade: 'paypail', gte: 1 }],
+      warning: 0, duration: [300, 900],
+      effects: [{ stat: 'sales.conversion', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'stryp', hint: 'Switch to Stryp checkout to be rid of it' }],
+      responses: [{ id: 'appeal', name: 'Appeal to PayPail', desc: 'Send them your ID and invoices', cost: 300, endsEvent: true }] },
+    // Era 3 (designdoc Module 5): a long event, nothing to tap
+    { id: 'algoupdate', name: 'Search algorithm update', icon: '🔎', era: 3,
+      desc: 'Search engines reshuffle: search traffic jumps or falls up to 30%',
+      trigger: { type: 'random', meanInterval: 3 * 3600, minGap: 3600 },
+      warning: 0, duration: [1800, 3600],
+      effects: [{ stat: 'traffic.organicMult', op: 'mult', value: [0.7, 1.3] }],
+      preparedBy: [{ upgrade: 'contentstrategy', hint: 'Good content rides it out' }] },
+    // A hardware failure with nothing to route around it (hosting failures.event): fired by the fleet, not a clock
+    { id: 'deadserver', name: 'Dead server in rotation', icon: '💀', era: 3,
+      desc: 'A failed server is still getting traffic: the site errors until it is pulled out',
+      trigger: { type: 'external' },
+      warning: 0, duration: [60, 180],
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'loadbalancer', hint: 'A load balancer pulls dead servers out by itself' }],
+      preventedBy: [{ stat: 'lb.healthChecks', gte: 1 }],
+      responses: [{ id: 'pullServer', name: 'Pull it out of DNS', desc: 'Route around the dead server', cooldown: 10, endsEvent: true }] },
+    // Era 4 (designdoc Module 5): the big known wave. Traffic and buyers both jump, so checkout writes explode
+    { id: 'blackfriday', name: 'Black Friday', icon: '🛍️', era: 4,
+      desc: '5x to 20x traffic for an hour and twice the buyers. Every order hits checkout',
+      trigger: { type: 'scheduled', every: 12 * 3600, first: 3 * 3600 },
+      warning: 2 * 3600, duration: 3600,
+      effects: [{ stat: 'traffic.spike', op: 'mult', value: [5, 20] }, { stat: 'orders.conversion', op: 'mult', value: 2 }],
+      preparedBy: [
+        { upgrade: 'loadbalancer', hint: 'A load balancer, so more servers all pull their weight' },
+        { upgrade: 'dbprimary', hint: 'Checkout writes: a bigger primary' },
+        { upgrade: 'writetuning', hint: 'Leaner writes per order' },
+        { upgrade: 'reddish', hint: 'A cache for the reads' },
+        { upgrade: 'cdn', hint: 'A CDN for the data' },
+        { upgrade: 'monitoring', hint: 'Monitoring warns you sooner' },
+      ],
+      responses: [
+        { id: 'emergencyServers', name: 'Add emergency servers', desc: '+50% server compute for the rest of it', cost: 2e7,
+          when: 'both', duration: 'event', effects: [{ stat: 'servers.computeMult', op: 'pct', value: 0.5 }] },
+        { id: 'checkoutQueue', name: 'Queue checkouts', desc: '+100% checkout writes, but 15% of buyers leave the queue',
+          duration: 'event', effects: [{ stat: 'capacity.writes', op: 'pct', value: 1 }, { stat: 'orders.conversion', op: 'pct', value: -0.15 }] },
+      ] },
   ],
 };
 
@@ -458,8 +663,10 @@ const METRICS = Object.keys(METRIC_INFO);
 // Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
 const CHANNELS = ['organic', 'paid', 'referral', 'direct'];
 const REPUTATION_CHANNELS = ['organic', 'referral'];
-// Resources the throughput sim checks every tick: load = demand / capacity
-const RESOURCES = ['compute', 'bandwidth', 'storage'];
+// Resources the throughput sim checks every tick: load = demand / capacity (CONTENT.resources)
+const RESOURCES = Object.keys(CONTENT.resources);
+// Resources only buyers use (checkout): overload loses orders, not visitors
+const CHECKOUT_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].checkout);
 
 /** Upkeep ($/s) of a set of owned levels { upgradeId: level }. Tiers replace, so only the current tier's upkeep counts. */
 function upkeepOf(levels, C = CONTENT) {
@@ -482,7 +689,7 @@ const HOSTING_RESOURCES = ['compute', 'bandwidth'];            // what servers a
 const STARTING_LEVELS = {};
 
 // Event trigger types and when a response button shows
-const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled'];
+const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled', 'external'];
 const RESPONSE_WHEN = ['active', 'warning', 'both'];
 // State fields a response's 'set' op may change
 const RESPONSE_TARGETS = ['logsGB'];
@@ -533,7 +740,10 @@ function validateContent(C) {
         if (!Array.isArray(u.onTap) || !u.onTap.length) err(w, 'onTap must list ops');
         for (const op of u.onTap || []) {
           if (op.op === 'gain') { if (!['posts', 'health'].includes(op.target) || !num(op.value)) err(w, 'bad gain op'); }
-          else if (op.op === 'burst') {
+          else if (op.op === 'mod') {
+            if (!(num(op.duration) && op.duration > 0)) err(w, 'mod needs a duration > 0');
+            mods(w, op.effects);
+          } else if (op.op === 'burst') {
             if (!num(op.duration)) err(w, 'burst needs a duration');
             if (!CHANNELS.includes(op.channel)) err(w, `burst channel must be one of ${CHANNELS.join(', ')}`);
             if (op.scaleStat && !C.stats[op.scaleStat]) err(w, `unknown scaleStat '${op.scaleStat}'`);
@@ -562,13 +772,31 @@ function validateContent(C) {
         break;
       case 'slider':
         if (![u.min, u.max, u.step, u.costPerSec].every(num) || u.step <= 0 || u.max <= u.min) err(w, 'needs min < max, step > 0, costPerSec');
+        if (u.start != null && !(num(u.start) && u.start >= u.min && u.start <= u.max)) err(w, 'start must be within min..max');
+        if (u.costStat && !C.stats[u.costStat]) err(w, `unknown costStat '${u.costStat}'`);
+        if (u.labels && !(Array.isArray(u.labels) && u.labels.length === Math.round((u.max - u.min) / u.step) + 1)) err(w, 'labels needs one name per setting');
+        for (const sh of u.show || []) if (!C.stats[sh.stat] || !sh.label) err(w, `show needs a known stat and a label ('${sh.stat}')`);
         mods(w, u.effects);
         break;
       default: err(w, `unknown kind '${u.kind}'`);
     }
+    if (u.requires || u.group) {
+      if (u.kind !== 'levelled' && u.kind !== 'oneoff') err(w, 'requires and group are for levelled and oneoff rows');
+      conds(w, u.requires);
+      if (u.group != null && !(typeof u.group === 'string' && C.upgrades.filter(x => x.group === u.group).length > 1)) err(w, 'group needs a name shared by 2+ rows');
+    }
     if (u.onBuy && !(['levelled', 'oneoff'].includes(u.kind) && Array.isArray(u.onBuy)
         && u.onBuy.every(op => op.op === 'set' && BUY_TARGETS.includes(op.target) && num(op.value)))) err(w, 'bad onBuy');
   }
+  const res = C.resources || {};
+  if (!Object.keys(res).length) err('resources', 'needs at least one resource');
+  for (const [id, r] of Object.entries(res)) {
+    if (!r.name || !eraOk(r.era)) err(`resource ${id}`, 'needs name and an era');
+    if (!C.stats['capacity.' + id]) err(`resource ${id}`, `needs a stat capacity.${id}`);
+    if (!r.checkout && id !== 'storage' && !C.stats['perVisitor.' + id]) err(`resource ${id}`, `needs a stat perVisitor.${id}`);
+  }
+  if (Object.values(res).some(r => r.checkout) && !C.stats['perOrder.writes']) err('resources', 'checkout resources need the stat perOrder.writes');
+  for (const id of HOSTING_RESOURCES) if (!res[id] || res[id].era !== 1) err('resources', `${id} must be an era 1 resource (servers add it)`);
 
   C.eras.forEach((e, i) => {
     const w = `era ${e.id}`;
@@ -589,6 +817,7 @@ function validateContent(C) {
     if (m.planned) continue;
     for (const k of ['conversion', 'value']) if (!C.stats[m[k]]) err(w, `${k} must name a stat`);
     if (m.counts && !(METRIC_INFO[m.counts] && METRIC_INFO[m.counts].measured)) err(w, `counts must name a measured metric`);
+    if (m.checkout != null && typeof m.checkout !== 'boolean') err(w, 'checkout must be true or false');
   }
   if (C.revenueModels && C.eras[0] && C.revenueModels[C.eras[0].revenueModel]?.planned) err('era 1', 'revenue model cannot be planned');
   const pr = C.progression || {};
@@ -635,6 +864,8 @@ function validateContent(C) {
       if (m.effects) mods(w, m.effects);
       if (m.failures && !(num(m.failures.mtbf) && m.failures.mtbf > 0 && num(m.failures.repair) && m.failures.repair > 0))
         err(w, 'failures needs mtbf > 0 and repair > 0');
+      if (m.failures?.event != null && C.events.find(e => e.id === m.failures.event)?.trigger?.type !== 'external')
+        err(w, `failures.event must name an event with an external trigger, not '${m.failures.event}'`);
     } else if (m.billing === 'ondemand') {
       if (!(num(m.running) && m.running >= 0 && num(m.spinUp) && m.spinUp >= 0)) err(w, 'needs running and spinUp >= 0');
       capOk(w, m.capacity);
@@ -643,6 +874,7 @@ function validateContent(C) {
       if (!(num(m.perRequest) && m.perRequest >= 0)) err(w, 'needs perRequest >= 0');
       if (!(num(m.coldBounce) && m.coldBounce >= 0 && m.coldBounce < 1 && num(m.coldLatency) && m.coldLatency >= 0)) err(w, 'needs coldBounce 0..1 and coldLatency >= 0');
     } else err(w, `unknown billing '${m.billing}'`);
+    conds(w, m.requires);
   }
   for (const kind of ['plan', 'ondemand', 'serverless'])
     if ((ho.models || []).filter(m => m.billing === kind).length > 1) err('hosting', `at most one '${kind}' model`);

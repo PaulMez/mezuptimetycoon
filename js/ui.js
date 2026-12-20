@@ -5,7 +5,7 @@
    ============================================================ */
 const $ = id => document.getElementById(id);
 
-const RESOURCE_NAMES = { bandwidth: 'Bandwidth', compute: 'Compute', storage: 'Storage', health: 'Health' };
+const RESOURCE_NAMES = { ...Object.fromEntries(RESOURCES.map(r => [r, CONTENT.resources[r].name])), health: 'Health' };
 
 /* ------------------------------------------------------------
    EFFECT PREVIEW — what buying the next level changes, in plain numbers.
@@ -16,9 +16,13 @@ const Effects = {
   /** Numbers a purchase can move. Capacities ignore health so the preview is stable. */
   outcomes() {
     const o = {};
-    for (const r of RESOURCES) o['cap.' + r] = Sim.stat('capacity.' + r);
-    // Visitors/s each resource can take (storage: GB left)
-    for (const r of RESOURCES) if (CONTENT.stats['perVisitor.' + r]) o['room.' + r] = Sim.stat('capacity.' + r) / Sim.stat('perVisitor.' + r);
+    // Capacity per resource: servers (after CPU upgrades and load balancing) or the stat; visitors/s each can take
+    const fixed = Sim.fixedCapacity();
+    for (const r of RESOURCES) {
+      o['cap.' + r] = r in fixed ? fixed[r] : Sim.stat('capacity.' + r);
+      const per = Sim.perVisitor(r);
+      if (per != null) o['room.' + r] = per > 0 ? o['cap.' + r] / per : Infinity;
+    }
     o['room.storage'] = Sim.stat('capacity.storage') - Sim.storageUsed();
     const t = Sim.traffic();
     o.visitors = CHANNELS.reduce((sum, c) => sum + t[c], 0);
@@ -32,8 +36,12 @@ const Effects = {
       a.onTap.forEach((op, i) => { if (op.op === 'burst') o[`burst.${a.id}.${i}`] = Sim.burstSize(op); });
     }
     for (const k in CONTENT.stats) if (CONTENT.stats[k].unit === 'flag') o['flag.' + k] = Sim.stat(k);
-    // Sliders: visitors/s with the slider turned all the way up (so ad upgrades show a number while ads are off)
-    for (const d of SLIDERS) o['slider.' + d.id] = Sim.withSlider(d.id, d.max, () => { const t = Sim.traffic(); return CHANNELS.reduce((sum, c) => sum + t[c], 0); });
+    // Sliders: visitors/s and cost with the slider turned all the way up (so ad upgrades show a number while ads are off)
+    for (const d of SLIDERS) if (d.costPerSec > 0) Sim.withSlider(d.id, d.max, () => {
+      const t = Sim.traffic();
+      o['slider.' + d.id] = CHANNELS.reduce((sum, c) => sum + t[c], 0);
+      o['slidercost.' + d.id] = Sim.sliderCost(d);
+    });
     return o;
   },
 
@@ -41,13 +49,21 @@ const Effects = {
   preview(d) {
     if (Sim.maxed(d.id)) return null;
     const before = this.outcomes(), upkeep0 = Sim.upkeep();
+    // Buying a row of a group also drops its rivals; onBuy ops run too: preview both
+    const rivals = Sim.rivals(d).map(r => [r.id, state.upgrades[r.id]]);
     const saved = (d.onBuy || []).map(op => [op.target, state[op.target]]);
+    for (const [id] of rivals) state.upgrades[id] = 0;
     state.upgrades[d.id] += 1;
     for (const op of d.onBuy || []) state[op.target] = op.value;
     Sim.dirty();
     let after, upkeep1;
     try { after = this.outcomes(); upkeep1 = Sim.upkeep(); }
-    finally { state.upgrades[d.id] -= 1; for (const [k, v] of saved) state[k] = v; Sim.dirty(); }
+    finally {
+      state.upgrades[d.id] -= 1;
+      for (const [id, n] of rivals) state.upgrades[id] = n;
+      for (const [k, v] of saved) state[k] = v;
+      Sim.dirty();
+    }
 
     const lines = [], fixes = new Set();
     const changed = k => {
@@ -57,9 +73,10 @@ const Effects = {
     const delta = k => after[k] - before[k];
     const res = r => RESOURCE_NAMES[r].toLowerCase();
 
-    for (const r of RESOURCES) {
+    for (const r of Sim.activeResources()) {
+      const room = isFinite(before['room.' + r]) && isFinite(after['room.' + r]);
       if (changed('cap.' + r)) lines.push(`${fmtDelta(delta('cap.' + r))} ${CONTENT.stats['capacity.' + r].unit}`);
-      else if (r !== 'storage' && changed('room.' + r)) lines.push(`${fmtDelta(delta('room.' + r))} visitors/s ${res(r)} room`);
+      else if (r !== 'storage' && room && changed('room.' + r)) lines.push(`${fmtDelta(delta('room.' + r))} visitors/s ${res(r)} room`);
       else if (r === 'storage' && changed('room.storage')) lines.push(`${fmtDelta(delta('room.storage'))} GB free`);
       if (after['room.' + r] > before['room.' + r] * (1 + 1e-9)) fixes.add(r);
     }
@@ -75,8 +92,11 @@ const Effects = {
       if (('auto.' + a.id) in after && changed('auto.' + a.id)) lines.push(`${fmtDelta(delta('auto.' + a.id))}/min ${Sim.tapName(a).toLowerCase()}, automatic`);
       a.onTap.forEach((op, i) => { const k = `burst.${a.id}.${i}`; if (op.op === 'burst' && changed(k)) lines.push(`${Sim.tapName(a)}: ${fmtDelta(delta(k))} visitors/s`); });
     }
-    for (const d of SLIDERS) if (state.sliders[d.id] < d.max && !changed('visitors') && changed('slider.' + d.id))
-      lines.push(`${d.name}: ${fmtDelta(delta('slider.' + d.id))} visitors/s when on`);
+    for (const d of SLIDERS) if (('slider.' + d.id) in after) {
+      const off = state.sliders[d.id] < d.max;
+      if (off && !changed('visitors') && changed('slider.' + d.id)) lines.push(`${d.name}: ${fmtDelta(delta('slider.' + d.id))} visitors/s when on`);
+      if (changed('slidercost.' + d.id)) lines.push(`${fmtDelta(delta('slidercost.' + d.id), fmtMoney)}/s ${d.name.toLowerCase()} cost${off ? ' when on' : ''}`);
+    }
     for (const k in CONTENT.stats) if (('flag.' + k) in after && changed('flag.' + k) && after['flag.' + k] > 0) lines.push(CONTENT.stats[k].desc.replace(/^1 = /, ''));
     return { lines, fixes, upkeep: upkeep1 - upkeep0 };
   },
@@ -247,12 +267,14 @@ const UI = {
       } else if (m.billing === 'ondemand') {
         const booting = f.odBooting.length;
         c.spec.textContent = `${spec(m.capacity)} per instance · ${fmtMoney(m.running)}/s each while running`;
-        status = f.odCap ? `${f.odActive} running${booting ? `, ${booting} starting` : ''} · ${fmtMoney(bill?.ondemand || 0)}/s` : 'Off: raise the cap to autoscale';
+        const unmet = Sim.hostingUnmet(m);
+        status = f.odCap ? `${f.odActive} running${booting ? `, ${booting} starting` : ''} · ${fmtMoney(bill?.ondemand || 0)}/s`
+          : unmet ? `Needs a ${Sim.def(unmet.upgrade)?.name.toLowerCase() || unmet.metric || unmet.stat} first` : 'Off: raise the cap to autoscale';
         warn = f.odCap > 0 && f.odActive + booting >= f.odCap && (L.load || 0) > Sim.stat('latency.slowAt');
         if (warn) status += ' · at the cap';
         c.cap.textContent = `Cap ${f.odCap}`;
         c.down.disabled = f.odCap <= 0;
-        c.up.disabled = m.era > state.era;
+        c.up.disabled = m.era > state.era || !!unmet;
       } else if (m.billing === 'serverless') {
         c.spec.textContent = `${fmtMoney(m.perRequest)} per request · cold starts lose ${Math.round(m.coldBounce * 100)}% of its visitors`;
         status = f.serverless
@@ -364,7 +386,7 @@ const UI = {
     this.el.status.className = 'stat-value ' + cls;
 
     // Bottleneck indicator: the busiest resource's load, plus a chip per resource
-    const loadPct = isFinite(L.load) ? L.load * 100 : 100;
+    const loadPct = isFinite(L.topLoad) ? L.topLoad * 100 : 100;
     const loadCls = v => v > 1 ? 'bad' : v > slowAt ? 'warn' : 'good';
     this.el['load-label'].innerHTML = '';
     this.el['load-label'].append('Bottleneck: ');
@@ -373,14 +395,23 @@ const UI = {
     this.el['load-label'].appendChild(bn);
     for (const r of RESOURCES) {
       const c = this.el.chipEls[r], v = L.loads[r];
-      c.textContent = `${RESOURCE_NAMES[r]} ${isFinite(v) ? Math.round(v * 100) + '%' : '∞'}`;
+      c.hidden = !Sim.resourceActive(r);
+      c.textContent = `${CONTENT.resources[r].short || RESOURCE_NAMES[r]} ${isFinite(v) ? Math.round(v * 100) + '%' : '∞'}`;
       c.className = 'chip' + (r === L.bottleneck ? ' top ' + loadCls(v) : '');
     }
     let detail;
+    const checkout = CONTENT.resources[L.bottleneck]?.checkout;
     if (L.bottleneck === 'storage') detail = `${Sim.storageUsed().toFixed(2)} / ${fmtNum(Sim.stat('capacity.storage'))} GB`;
-    else detail = `${fmtNum(L.visitors)} / ${fmtNum(L.load > 0 ? L.visitors / L.load : Infinity)} visitors/s`;
-    if (L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
-    this.el['load-text'].textContent = L.down || !isFinite(L.load) ? 'offline' : `${Math.round(loadPct)}%  (${detail})`;
+    else if (checkout) {
+      const tried = L.orders + L.ordersFailed;
+      detail = `${fmtNum(tried)} / ${fmtNum(L.topLoad > 0 ? tried / L.topLoad : Infinity)} orders/s`;
+      if (L.ordersFailed > 0.005) detail += ` · ${fmtNum(L.ordersFailed)}/s failing`;
+    } else {
+      const lv = L.loads[L.bottleneck];
+      detail = `${fmtNum(L.visitors)} / ${fmtNum(lv > 0 ? L.visitors / lv : Infinity)} visitors/s`;
+    }
+    if (!checkout && L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
+    this.el['load-text'].textContent = L.down || !isFinite(L.topLoad) ? 'offline' : `${Math.round(loadPct)}%  (${detail})`;
     this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
     this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
     this.el['health-text'].textContent = Math.ceil(state.health) + '%';
@@ -394,19 +425,13 @@ const UI = {
     this.renderResponses();
 
     // Actions: taps and sliders
+    let shownActions = 0;
     for (const a of CONTENT.upgrades) {
       const r = this.el.actionBtns[a.id];
       if (!r) continue;
       r.btn.hidden = !Sim.available(a);
-      if (a.kind === 'slider') {
-        const v = state.sliders[a.id];
-        const paidAtMax = Sim.withSlider(a.id, a.max, () => Sim.stat('traffic.paid'));
-        r.btn.classList.toggle('on', v > a.min);
-        r.desc.textContent = v > a.min
-          ? `ON: -${fmtMoney(Sim.sliderCost(a))}/s, +${fmtNum(Sim.stat('traffic.paid'))} visitors/s`
-          : `OFF: ${fmtMoney(a.costPerSec * a.max)}/s for +${fmtNum(paidAtMax)} visitors/s`;
-        continue;
-      }
+      if (!r.btn.hidden) shownActions++;
+      if (a.kind === 'slider') { this.renderSlider(a, r); continue; }
       const cd = state.cooldowns[a.id];
       const full = Sim.cooldownOf(a);
       r.cd.style.width = full ? Math.min(100, cd / full * 100) + '%' : '0';
@@ -419,7 +444,14 @@ const UI = {
         const needs = burst.needs && burst.needs.subscribers && state.subscribers < burst.needs.subscribers;
         r.desc.textContent = needs ? 'Needs subscribers' : `+${fmtNum(Sim.burstSize(burst))} visitors/s for ${burst.duration}s`;
       }
+      if (a.onTap.some(op => op.op === 'mod')) {
+        const left = Sim.modLeft(a.id);
+        r.btn.classList.toggle('on', left > 0);
+        r.desc.textContent = left > 0 ? `Running · ${Math.ceil(left)}s left` : a.desc;
+      }
     }
+    // Many levers by era 3: three to a row so the thumb zone stays short
+    this.el.actions.classList.toggle('dense', shownActions > 6);
 
     this.renderEra();
     this.renderHosting();
@@ -500,18 +532,39 @@ const UI = {
     }
   },
 
+  /** A slider button: paid traffic sliders show cost and visitors; others their setting and the numbers in show. */
+  renderSlider(a, r) {
+    const v = state.sliders[a.id];
+    const label = a.labels ? a.labels[Math.round((v - a.min) / a.step)] : null;
+    r.btn.classList.toggle('on', v !== (a.start ?? a.min));
+    if (label) r.name.textContent = `${a.name}: ${label}`;
+    if (a.costPerSec > 0) {
+      const paidAtMax = Sim.withSlider(a.id, a.max, () => Sim.stat('traffic.paid'));
+      const costAtMax = Sim.withSlider(a.id, a.max, () => Sim.sliderCost(a));
+      r.desc.textContent = v > a.min
+        ? `ON: -${fmtMoney(Sim.sliderCost(a))}/s, +${fmtNum(Sim.stat('traffic.paid'))} visitors/s`
+        : `OFF: ${fmtMoney(costAtMax)}/s for +${fmtNum(paidAtMax)} visitors/s`;
+      return;
+    }
+    const fmt = k => {
+      const u = CONTENT.stats[k].unit, x = Sim.stat(k);
+      return u === '$' ? fmtMoney(x) : u === 'share' ? `${+(x * 100).toPrecision(2)}%` : fmtNum(x);
+    };
+    r.desc.textContent = a.show ? a.show.map(sh => `${fmt(sh.stat)} ${sh.label}`).join(' · ') : a.desc;
+  },
+
   /** Visitors/s one more post brings in right now: search + backlinks, after reputation and spikes. */
   perPost() {
     const rep = Sim.reputationMult() * Sim.stat('traffic.spike');
     return (Sim.stat('traffic.perPost') * Sim.stat('traffic.organicMult') + Sim.stat('traffic.referralPerPost')) * rep;
   },
 
-  cardDisabled(d) { return Sim.maxed(d.id) || !!Sim.lockedUntil(d) || state.money < Sim.upgradeCost(d.id); },
+  cardDisabled(d) { return Sim.maxed(d.id) || !!Sim.lockedUntil(d) || !!Sim.unmet(d) || state.money < Sim.upgradeCost(d.id); },
 
   /** What is holding the site back: the busiest resource once it's slowing visitors, or health when it's low. */
   currentBottleneck() {
     const L = Sim.last;
-    if (L.load > Sim.stat('latency.slowAt')) return L.bottleneck;
+    if (L.topLoad > Sim.stat('latency.slowAt')) return L.bottleneck;
     if (state.health < 40) return 'health';
     return null;
   },
@@ -533,7 +586,8 @@ const UI = {
         desc = next ? `Next: ${next.name}` : 'Top tier';
       } else if (d.kind === 'oneoff') {
         name = d.name + (n ? ' ✓' : '');
-        desc = d.desc;
+        const owned = Sim.rivals(d).find(x => Sim.lvl(x.id) > 0);
+        desc = owned && !n ? `Replaces ${owned.name}. ${d.desc}` : d.desc;
       } else {
         name = `${d.name} (Lv ${n}${isFinite(max) ? '/' + max : ''})`;
         desc = d.desc;
@@ -541,7 +595,8 @@ const UI = {
       const p = maxed ? null : Effects.preview(d);
       let effect = '';
       if (p) {
-        const parts = p.lines.length ? p.lines.slice() : [next ? next.desc : d.desc];
+        // No number to show: a tier names its effect here; a plain row's desc already says it below
+        const parts = p.lines.length ? p.lines.slice() : next ? [next.desc] : [];
         if (p.upkeep > 1e-9) parts.push(`${fmtMoney(p.upkeep)}/s upkeep`);
         effect = parts.join(' · ');
       }
@@ -554,7 +609,9 @@ const UI = {
       r.tag.textContent = fixes ? `Fixes your bottleneck (${RESOURCE_NAMES[bottleneck].toLowerCase()})` : '';
       r.tag.hidden = !fixes;
       r.btn.classList.toggle('fixes', fixes);
-      r.cost.textContent = maxed ? (d.kind === 'oneoff' ? 'OWNED' : 'MAX') : lockedEra ? `Era ${lockedEra}` : fmtMoney(cost);
+      const unmet = Sim.unmet(d);
+      r.cost.textContent = maxed ? (d.kind === 'oneoff' ? 'OWNED' : 'MAX') : lockedEra ? `Era ${lockedEra}`
+        : unmet ? `Needs ${unmet.upgrade ? Sim.def(unmet.upgrade).name : unmet.metric || unmet.stat}` : fmtMoney(cost);
       r.btn.disabled = this.cardDisabled(d);
     }
   },

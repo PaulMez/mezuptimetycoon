@@ -52,7 +52,7 @@ function newState() {
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
-    sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.min])),
+    sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.start ?? s.min])),
     era: 1,
     tally: Object.fromEntries(TALLIES.map(k => [k, 0])), // conversions counted for gates: sales, orders
     window: newWindow(),
