@@ -1,0 +1,371 @@
+'use strict';
+
+/* ============================================================
+   CONTENT DATA — all balancing lives here, not in code
+   ------------------------------------------------------------
+   Balancing = editing the numbers below. The sim never hard-codes a
+   game number; validateContent() checks this object at boot.
+
+   MODIFIER  { stat, op, value }  — how anything changes a number
+     op 'add'  : + value                  levelled rows: value * level
+     op 'pct'  : x (1 + value), the pcts on one stat are summed first
+                                          levelled rows: value * level
+     op 'mult' : x value                  levelled rows: value ^ level
+     final stat = (base + Σadd) * (1 + Σpct) * Πmult
+     In events, value may be [min, max]: rolled when the event fires.
+     In sliders, effects scale with the setting.
+
+   stats     Every number the sim reads: 'group.name': { base, unit, desc }.
+
+   upgrades  One row per button (designdoc Module 4). Common fields:
+               id, name, kind, era (first era it shows), cat (tab), desc
+               planned: 'task-NN' -> defined, but hidden until that task builds its mechanic
+             kind 'tap'      instant, free, manual. cooldown (s), onTap: [ops]
+                             { op:'gain', target:'posts'|'health', value, max? }
+                             { op:'burst', duration, min?, perOrganic?, perSubscriber?,
+                               scaleStat?, needs?: { subscribers }, needsMsg? }
+                             A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
+                             automatically (taps per second).
+             kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
+                             maxLevel (omit = unlimited), upkeep ($/s per level), effects
+                             OR tiers: [{ name, era?, cost, upkeep, desc, effects }]:
+                             level n uses tiers[n-1] only (tiers replace, not stack);
+                             baseName names level 0.
+             kind 'oneoff'   bought once. cost, upkeep ($/s), effects
+             kind 'slider'   ongoing setting min..max by step; tapping cycles it.
+                             costPerSec and effects scale with the setting.
+             upkeep is charged by the throughput sim (task-06).
+
+   eras      id, name, business, earnsFrom, revenueModel, bottleneck,
+             targetTime (s from run start), advanceWhen: [conditions] (all must hold),
+             variants: [{ id, name, desc, post, effects }] (startup setup screen, task-07)
+               post: what one piece of content is called in this niche (flavour text)
+               The era 1 variant picked at setup is the run's niche; its effects always apply.
+             CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
+             Metrics are listed in METRICS below.
+
+   events    id, name, era, desc (designdoc Module 5)
+             trigger:   { type:'random', meanInterval } | { type:'threshold', metric, gte }
+                        | { type:'countdown', every } | { type:'scheduled', every }
+             warning:   seconds, [min, max] or 'meter' (visible on a meter)
+             duration:  seconds, [min, max] or null (until a response fixes it)
+             effects:   modifiers active while it runs
+             preparedBy: upgrade ids that blunt it; preventedBy: conditions that stop it
+             responses: [{ id, name, cost?, cooldown?, endsEvent?, effects?, duration? }]
+             The event engine (forecast, triggers, responses) is task-09.
+
+   setup     Startup setup screen (task-07): names (🎲 ideas), domainSuffix (added to a bare
+             domain), nameMax / domainMax (characters), effectLabels (short stat names shown
+             on the niche cards).
+   ============================================================ */
+const CONTENT = {
+  stats: {
+    // Traffic (visitors/s)
+    'traffic.searchBase': { base: 0.5,  unit: 'visitors/s', desc: 'Search traffic with zero posts' },
+    'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic each post adds' },
+    'traffic.organicMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on search traffic (SEO, SSL)' },
+    'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
+    'traffic.spike':      { base: 1,    unit: 'x',          desc: 'Multiplier on all traffic (events)' },
+    // Capacity and per-visitor cost per resource. Served visitors/s = capacity / per-visitor cost.
+    'capacity.bandwidth': { base: 3,    unit: 'MB/s',       desc: 'Data the hosting plan can push' },
+    'perVisitor.bandwidth':{ base: 1,   unit: 'MB',         desc: 'Data each visitor downloads' },
+    'capacity.compute':   { base: 20,   unit: 'req/s',      desc: 'Requests the server can handle' },
+    'perVisitor.compute': { base: 2,    unit: 'req',        desc: 'Requests each visitor makes' },
+    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space (fills over time, task-06)' },
+    'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
+    'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
+    'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
+    // Money
+    'revenue.perVisitor': { base: 0.10, unit: '$',          desc: 'Banner ad money per served visitor' },
+    // Audience
+    'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
+    'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
+    // Health
+    'health.decay':       { base: 0.25, unit: '%/s',        desc: 'Site health lost per second' },
+    'health.capFloor':    { base: 0.4,  unit: 'share',      desc: 'Capacity left at 0% health (before DOWN)' },
+    // Tap modifiers
+    'cooldown.write':     { base: 1,    unit: 'x',          desc: 'Multiplier on the Write a post cooldown' },
+    'auto.write':         { base: 0,    unit: 'taps/s',     desc: 'Posts written automatically' },
+    // Flags
+    'ssl.autoRenew':      { base: 0,    unit: 'flag',       desc: '1 = SSL renews itself (stops the expiry event)' },
+  },
+
+  upgrades: [
+    // --- Tap actions and sliders: the levers on the action bar ---
+    { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a post', desc: '+permanent search traffic',
+      cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
+    { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
+      cooldown: 25, onTap: [{ op: 'burst', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
+    { id: 'newsletter', kind: 'tap', era: 1, cat: 'growth', name: 'Send newsletter', desc: 'Subscribers visit for 30s',
+      cooldown: 60, onTap: [{ op: 'burst', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
+                              needsMsg: 'No subscribers yet. Get visitors first.' }] },
+    { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
+      cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
+    { id: 'ads', kind: 'slider', era: 1, cat: 'growth', name: 'Paid ads', desc: 'Toggle: buy visitors',
+      min: 0, max: 1, step: 1, costPerSec: 0.15, effects: [{ stat: 'traffic.paid', op: 'add', value: 2 }] },
+
+    // --- Network ---
+    { id: 'bandwidth', kind: 'levelled', era: 1, cat: 'network', name: 'Bandwidth plan', desc: '+2 MB/s bandwidth',
+      baseCost: 5, growth: 1.15, upkeep: 0.01, effects: [{ stat: 'capacity.bandwidth', op: 'add', value: 2 }] },
+    { id: 'gzip', kind: 'levelled', era: 1, cat: 'network', name: 'Gzip and minify', desc: '-12% data per visitor',
+      baseCost: 30, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.12 }] },
+
+    // --- Compute ---
+    { id: 'hosting', kind: 'levelled', era: 1, cat: 'compute', name: 'Hosting plan', baseName: 'GoGrandad Shared Basic',
+      tiers: [
+        { name: 'GoGrandad Shared Plus',     era: 1, cost: 60,    upkeep: 0.02, desc: '+20 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 20 }] },
+        { name: 'GoGrandad Shared Business', era: 1, cost: 400,   upkeep: 0.08, desc: '+60 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 60 }] },
+        { name: 'VPS',                       era: 2, cost: 1e4,   upkeep: 2,    desc: '+400 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 400 }] },
+        { name: 'Dedicated server',          era: 3, cost: 1e7,   upkeep: 2000, desc: '+4K req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 4000 }] },
+        { name: 'Bare metal',                era: 4, cost: 1e10,  upkeep: 2e6,  desc: '+40K req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 40000 }] },
+      ] },
+
+    // --- Data and storage ---
+    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage', planned: 'task-06',
+      baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
+
+    // --- Code and engineering ---
+    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-8% requests per visitor',
+      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.92 }] },
+    { id: 'wordpresto', kind: 'oneoff', era: 1, cat: 'code', name: 'WordPresto CMS',
+      desc: 'Posts take half the time, but plugins add +25% requests per visitor',
+      cost: 75, upkeep: 0.01, effects: [
+        { stat: 'cooldown.write', op: 'pct', value: -0.5 },
+        { stat: 'perVisitor.compute', op: 'pct', value: 0.25 },
+      ] },
+
+    // --- Growth and marketing ---
+    { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+25% search traffic',
+      baseCost: 15, growth: 1.18, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.25 }] },
+    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per visitor',
+      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }] },
+    { id: 'signup', kind: 'levelled', era: 1, cat: 'growth', name: 'Newsletter signup form', desc: '+50% signups',
+      baseCost: 20, growth: 1.2, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
+    { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+50% share bursts',
+      baseCost: 30, growth: 1.2, upkeep: 0.005, effects: [{ stat: 'burst.share', op: 'pct', value: 0.5 }] },
+    { id: 'adtarget', kind: 'levelled', era: 1, cat: 'growth', name: 'Ad targeting', desc: '+50% visitors per ad $',
+      baseCost: 30, growth: 1.2, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 0.5 }] },
+
+    // --- Reliability and security ---
+    { id: 'ssl', kind: 'levelled', era: 1, cat: 'reliability', name: 'SSL certificate', baseName: 'No SSL',
+      tiers: [
+        { name: 'SSL certificate', cost: 50,  upkeep: 0.005, desc: '+10% search traffic (trust)',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.1 }] },
+        { name: 'Auto-renewing SSL', cost: 150, upkeep: 0.01, desc: 'Never expires',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.1 }, { stat: 'ssl.autoRenew', op: 'add', value: 1 }] },
+      ] },
+    { id: 'autoupdate', kind: 'levelled', era: 1, cat: 'reliability', name: 'Auto-updates', desc: '-20% health decay',
+      baseCost: 40, growth: 1.35, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
+
+    // --- Team (automation) ---
+    { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 30s (each level)',
+      baseCost: 100, growth: 1.25, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 30 }] },
+  ],
+
+  // Nine eras (designdoc Module 3). advanceWhen = the gate to leave this era (task-11).
+  eras: [
+    { id: 1, name: 'Hello World', business: 'Personal static blog on shared hosting', earnsFrom: 'Banner ad views',
+      revenueModel: 'adViews', bottleneck: 'bandwidth', targetTime: 0,
+      advanceWhen: [{ metric: 'earned', gte: 500 }],
+      variants: [
+        { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Readers click ads that pay well, but search is crowded',
+          effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
+        { id: 'food',   name: 'Food blog',   post: 'recipe',   desc: 'Recipes get shared everywhere, ads pay a little less',
+          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.perVisitor', op: 'pct', value: -0.1 }] },
+        { id: 'travel', name: 'Travel blog', post: 'story',    desc: 'Great search traffic, but big photos eat bandwidth',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3 }] },
+      ] },
+    { id: 2, name: 'Side Hustle', business: 'Static site selling e-books', earnsFrom: 'Product sales',
+      revenueModel: 'sales', bottleneck: 'compute', targetTime: 20 * 60,
+      advanceWhen: [{ metric: 'sales', gte: 100 }] },
+    { id: 3, name: 'Content Empire', business: 'CMS blog network', earnsFrom: 'Affiliate links and ads',
+      revenueModel: 'affiliate', bottleneck: 'database', targetTime: 2 * 3600,
+      advanceWhen: [{ metric: 'visitorsPerDay', gte: 10000 }] },
+    { id: 4, name: 'Online Store', business: 'Single store selling physical goods', earnsFrom: 'Orders x basket size',
+      revenueModel: 'orders', bottleneck: 'checkoutWrites', targetTime: 86400,
+      advanceWhen: [{ metric: 'revenuePerMonth', gte: 10000 }] },
+    { id: 5, name: 'Marketplace', business: 'Booking marketplace with a mobile app', earnsFrom: 'Commission per booking',
+      revenueModel: 'commission', bottleneck: 'queue', targetTime: 3 * 86400,
+      advanceWhen: [{ metric: 'activeSellers', gte: 1000 }] },
+    { id: 6, name: 'SaaS Startup', business: 'B2B subscription tool', earnsFrom: 'Monthly recurring revenue, minus churn',
+      revenueModel: 'mrr', bottleneck: 'reliability', targetTime: 7 * 86400,
+      advanceWhen: [{ metric: 'mrr', gte: 50000 }] },
+    { id: 7, name: 'Scale-up', business: 'Growth-stage SaaS', earnsFrom: 'MRR, upsells, enterprise deals',
+      revenueModel: 'mrr', bottleneck: 'incidents', targetTime: 14 * 86400,
+      advanceWhen: [{ metric: 'uptime', gte: 0.999, for: 7 * 86400 }, { metric: 'mrr', gte: 500000 }] },
+    { id: 8, name: 'Platform', business: 'Platform hosting other people\'s stores', earnsFrom: 'Platform fees + a cut of merchant sales',
+      revenueModel: 'platformFees', bottleneck: 'consistency', targetTime: 21 * 86400,
+      advanceWhen: [{ metric: 'merchants', gte: 10000 }] },
+    { id: 9, name: 'Hyperscale', business: 'Global infrastructure company', earnsFrom: 'All of the above + selling cloud services',
+      revenueModel: 'cloud', bottleneck: 'power', targetTime: 35 * 86400,
+      advanceWhen: [{ metric: 'valuation', gte: 1e12 }] }, // IPO target: placeholder until prestige is designed
+  ],
+
+  // Startup setup screen (designdoc Module 7). Niches are the era 1 variants above.
+  setup: {
+    names: ['Byte Bakery', 'Pixel Pantry', 'Cloud Nine Notes', 'Tiny Tabs', 'Ping Pong Press', 'Null Pointer',
+            'Cache Cow', 'Lazy Loader', 'Hello Wurst', 'Root Beer Daily', 'Packet Picnic', 'Snack Overflow'],
+    domainSuffix: '.com',
+    nameMax: 24,
+    domainMax: 63,
+    effectLabels: {
+      'traffic.organicMult': 'search traffic', 'revenue.perVisitor': '$ per visitor',
+      'burst.share': 'share bursts', 'perVisitor.bandwidth': 'data per visitor', 'newsletter.signupRate': 'signups',
+    },
+  },
+
+  // Events (designdoc Module 5). Era 1 rows plus SSL expiry, the first three for task-09.
+  events: [
+    { id: 'frontpage', name: 'Front-page spike', era: 1, desc: 'A post hits the front page: 10x to 50x traffic',
+      trigger: { type: 'random', meanInterval: 2 * 3600 },
+      warning: [3, 8], duration: [120, 300],
+      effects: [{ stat: 'traffic.spike', op: 'mult', value: [10, 50] }],
+      preparedBy: ['bandwidth', 'gzip', 'hosting'],
+      responses: [{ id: 'staticMode', name: 'Enable static mode', cooldown: 0, duration: 60,
+                    effects: [{ stat: 'perVisitor.compute', op: 'pct', value: -0.5 }] }] },
+    { id: 'diskfull', name: 'Disk full', era: 1, desc: 'Storage hit 100%: the site is down',
+      trigger: { type: 'threshold', metric: 'storageLoad', gte: 1 },
+      warning: 'meter', duration: null,
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: ['disk'],
+      responses: [{ id: 'clearLogs', name: 'Clear logs', cooldown: 30, endsEvent: true }] },
+    { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
+      trigger: { type: 'countdown', every: 6 * 3600 },
+      warning: 600, duration: null,
+      effects: [{ stat: 'revenue.perVisitor', op: 'mult', value: 0.5 }],
+      preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
+      responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
+  ],
+};
+
+// Metrics a condition (era gate, event trigger) may name. Ones the sim cannot measure yet read as 0.
+const METRICS = ['earned', 'sales', 'visitorsPerDay', 'revenuePerMonth', 'activeSellers', 'mrr',
+                 'uptime', 'merchants', 'valuation', 'storageLoad'];
+// How long a debug-triggered event lasts when it has no fixed duration (until the event engine adds responses)
+const EVENT_FALLBACK_DURATION = 30;
+
+/** Check CONTENT against the schema above; returns a list of problems (empty = valid). */
+function validateContent(C) {
+  const errs = [];
+  const err = (where, msg) => errs.push(`${where}: ${msg}`);
+  const num = v => typeof v === 'number' && isFinite(v);
+  const isRange = v => Array.isArray(v) && v.length === 2 && num(v[0]) && num(v[1]) && v[0] <= v[1];
+  const eraOk = e => Number.isInteger(e) && C.eras.some(x => x.id === e);
+
+  for (const [k, s] of Object.entries(C.stats)) if (!num(s.base)) err(`stat ${k}`, 'base must be a number');
+
+  const mods = (where, list, allowRange) => {
+    if (!Array.isArray(list)) return err(where, 'effects must be a list');
+    for (const m of list) {
+      if (!C.stats[m.stat]) err(where, `unknown stat '${m.stat}'`);
+      if (!['add', 'pct', 'mult'].includes(m.op)) err(where, `bad op '${m.op}'`);
+      if (!(num(m.value) || (allowRange && isRange(m.value)))) err(where, `bad value for ${m.stat}`);
+    }
+  };
+  const conds = (where, list) => {
+    for (const c of list || []) {
+      if (c.metric ? !METRICS.includes(c.metric) : !C.stats[c.stat]) err(where, `unknown condition target '${c.metric || c.stat}'`);
+      if (!num(c.gte)) err(where, 'condition needs a numeric gte');
+    }
+  };
+
+  const ids = new Set();
+  for (const u of C.upgrades) {
+    const w = `upgrade ${u.id}`;
+    if (!u.id || ids.has(u.id)) err(w, 'missing or duplicate id');
+    ids.add(u.id);
+    if (!u.name) err(w, 'missing name');
+    if (!eraOk(u.era)) err(w, 'era must be an era id');
+    switch (u.kind) {
+      case 'tap':
+        if (!num(u.cooldown) || u.cooldown < 0) err(w, 'cooldown must be >= 0');
+        if (!Array.isArray(u.onTap) || !u.onTap.length) err(w, 'onTap must list ops');
+        for (const op of u.onTap || []) {
+          if (op.op === 'gain') { if (!['posts', 'health'].includes(op.target) || !num(op.value)) err(w, 'bad gain op'); }
+          else if (op.op === 'burst') {
+            if (!num(op.duration)) err(w, 'burst needs a duration');
+            if (op.scaleStat && !C.stats[op.scaleStat]) err(w, `unknown scaleStat '${op.scaleStat}'`);
+          } else err(w, `unknown tap op '${op.op}'`);
+        }
+        break;
+      case 'levelled':
+        if (u.tiers) {
+          if (!u.tiers.length) err(w, 'tiers is empty');
+          u.tiers.forEach((t, i) => {
+            if (!t.name || !num(t.cost) || !num(t.upkeep)) err(`${w} tier ${i + 1}`, 'needs name, cost, upkeep');
+            if (t.era != null && !eraOk(t.era)) err(`${w} tier ${i + 1}`, 'bad era');
+            mods(`${w} tier ${i + 1}`, t.effects);
+          });
+        } else {
+          if (!num(u.baseCost) || u.baseCost <= 0) err(w, 'baseCost must be > 0');
+          if (!num(u.growth) || u.growth <= 1) err(w, 'growth must be > 1');
+          if (!num(u.upkeep)) err(w, 'upkeep must be a number');
+          if (u.maxLevel != null && !(Number.isInteger(u.maxLevel) && u.maxLevel > 0)) err(w, 'maxLevel must be a positive integer');
+          mods(w, u.effects);
+        }
+        break;
+      case 'oneoff':
+        if (!num(u.cost) || !num(u.upkeep)) err(w, 'needs cost and upkeep');
+        mods(w, u.effects);
+        break;
+      case 'slider':
+        if (![u.min, u.max, u.step, u.costPerSec].every(num) || u.step <= 0 || u.max <= u.min) err(w, 'needs min < max, step > 0, costPerSec');
+        mods(w, u.effects);
+        break;
+      default: err(w, `unknown kind '${u.kind}'`);
+    }
+  }
+
+  C.eras.forEach((e, i) => {
+    const w = `era ${e.id}`;
+    if (e.id !== i + 1) err(w, 'eras must be numbered 1, 2, 3... in order');
+    if (!e.name || !e.revenueModel) err(w, 'needs name and revenueModel');
+    if (!Array.isArray(e.advanceWhen) || !e.advanceWhen.length) err(w, 'needs advanceWhen conditions');
+    conds(w, e.advanceWhen);
+    for (const v of e.variants || []) {
+      if (!v.id || !v.name) err(`${w} variant`, 'needs id and name');
+      mods(`${w} variant ${v.id}`, v.effects);
+    }
+  });
+  const era1Variants = C.eras[0]?.variants || [];
+  if (!era1Variants.length) err('era 1', 'needs variants (the niches on the setup screen)');
+  for (const v of era1Variants) if (!v.post) err(`era 1 variant ${v.id}`, 'needs post (flavour text)');
+  const su = C.setup || {};
+  if (!Array.isArray(su.names) || !su.names.length) err('setup', 'names must be a non-empty list');
+  if (!/^\.[a-z]{2,}$/.test(su.domainSuffix || '')) err('setup', "domainSuffix must look like '.com'");
+  if (!(Number.isInteger(su.nameMax) && su.nameMax > 0) || !(Number.isInteger(su.domainMax) && su.domainMax > 0)) err('setup', 'nameMax and domainMax must be positive integers');
+  for (const k of Object.keys(su.effectLabels || {})) if (!C.stats[k]) err('setup', `effectLabels: unknown stat '${k}'`);
+
+  const evIds = new Set();
+  for (const e of C.events) {
+    const w = `event ${e.id}`;
+    if (!e.id || evIds.has(e.id)) err(w, 'missing or duplicate id');
+    evIds.add(e.id);
+    if (!eraOk(e.era)) err(w, 'era must be an era id');
+    if (!e.trigger || !['random', 'threshold', 'countdown', 'scheduled'].includes(e.trigger.type)) err(w, 'bad trigger type');
+    if (e.trigger && e.trigger.type === 'threshold') conds(w, [e.trigger]);
+    if (!(e.duration === null || num(e.duration) || isRange(e.duration))) err(w, 'duration must be seconds, [min,max] or null');
+    if (!(e.warning === 'meter' || num(e.warning) || isRange(e.warning))) err(w, "warning must be seconds, [min,max] or 'meter'");
+    mods(w, e.effects, true);
+    for (const id of e.preparedBy || []) if (!ids.has(id)) err(w, `preparedBy unknown upgrade '${id}'`);
+    conds(w, e.preventedBy);
+    for (const r of e.responses || []) {
+      if (!r.id || !r.name) err(w, 'response needs id and name');
+      if (r.effects) mods(`${w} response ${r.id}`, r.effects);
+    }
+  }
+  return errs;
+}
+
+// Debug panel options
+const DEBUG = {
+  speeds: [1, 10, 100],
+  money: [100, 10000, 1000000],
+  versionTaps: 5,
+  tapWindowMs: 2000,
+};

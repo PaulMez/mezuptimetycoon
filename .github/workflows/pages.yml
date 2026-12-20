@@ -1,0 +1,46 @@
+# Auto-deploy to GitHub Pages on every push to main (designdoc Module 1, option B).
+# No build step: the site is index.html + css/ + js/ served as-is.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check scripts parse
+        run: for f in js/*.js; do node --check "$f"; done
+
+      - name: Assemble site
+        run: |
+          mkdir _site
+          cp index.html _site/
+          cp -r css js _site/
+          # Pages caches files for ~10 min: tag asset URLs with the commit so a
+          # fresh index.html never runs against stale scripts or styles.
+          sed -i -E "s#(href|src)=\"((css|js)/[^\"]+)\"#\1=\"\2?v=${GITHUB_SHA::8}\"#g" _site/index.html
+          grep -c '?v=' _site/index.html
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

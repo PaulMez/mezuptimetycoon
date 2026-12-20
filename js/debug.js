@@ -1,0 +1,62 @@
+'use strict';
+
+/* ============================================================
+   DEBUG PANEL — hidden; tap the version label 5 times
+   ============================================================ */
+const DebugUI = {
+  taps: [],
+
+  init() {
+    const dlg = $('debug-dialog');
+    $('version').addEventListener('click', () => {
+      const now = Date.now();
+      this.taps = this.taps.filter(t => now - t < DEBUG.tapWindowMs);
+      this.taps.push(now);
+      if (this.taps.length >= DEBUG.versionTaps) { this.taps = []; this.open(); }
+    });
+
+    const button = (parent, label, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'wide'; b.textContent = label;
+      b.addEventListener('click', onClick);
+      $(parent).appendChild(b);
+      return b;
+    };
+
+    this.speedBtns = DEBUG.speeds.map(x => {
+      const b = button('debug-speed', 'x' + x, () => { Sim.speed = x; this.refresh(); });
+      b.dataset.speed = x;
+      return b;
+    });
+    for (const m of DEBUG.money) button('debug-money', '+' + fmtMoney(m), () => { state.money += m; Sim.tick(); this.refresh(); });
+
+    this.eraBtns = CONTENT.eras.map(e => {
+      const b = button('debug-eras', `${e.id}. ${e.name}`, () => { Sim.setEra(e.id); this.refresh(); });
+      b.dataset.era = e.id;
+      return b;
+    });
+    if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';
+    for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
+
+    $('debug-reset').addEventListener('click', () => {
+      if (!confirmTap($('debug-reset'), 'Tap again to delete save')) return;
+      Save.reset();
+      Sim.speed = 1;
+      Sim.say('Save reset.');
+      Sim.tick();
+      UI.applyStartup();
+      dlg.close();
+      SetupUI.check();
+    });
+    $('close-debug').addEventListener('click', () => dlg.close());
+  },
+
+  open() { this.refresh(); $('debug-dialog').showModal(); },
+
+  refresh() {
+    const era = Sim.era(state.era);
+    $('debug-info').textContent = `v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`;
+    for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
+    for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);
+  },
+};
