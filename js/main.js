@@ -13,9 +13,11 @@ function boot(data) {
   SaveUI.init();
   DebugUI.init();
   SetupUI.init();
+  AwayUI.init();
   UI.applyStartup();
   Sim.tick();
   SetupUI.check();
+  AwayUI.check();
   if (contentErrors.length) Sim.say(`Content error: ${contentErrors[0]}`);
   Loop.start();
 }

@@ -34,6 +34,8 @@
                              level n uses tiers[n-1] only (tiers replace, not stack);
                              baseName names level 0.
              kind 'oneoff'   bought once. cost, upkeep ($/s), effects
+             onBuy (levelled/oneoff): [{ op:'set', target, value }] run on each purchase
+                             (e.g. a refactor clears tech debt). target: one of BUY_TARGETS.
              kind 'slider'   ongoing setting min..max by step; tapping cycles it.
                              costPerSec and effects scale with the setting.
              upkeep ($/s) is charged every tick, but never more than the revenue that
@@ -86,6 +88,11 @@
                         effects last `duration` s, or until the event ends with 'event'.
                         endsEvent on a threshold event ends it only if the metric is back below gte.
              CONDITION may also be { upgrade, gte } (levels owned).
+
+   decay     (designdoc Module 5 'Decay') lives in stats: growth.organic (the search audience grows
+             while the site is up), techDebt.* (each post adds compute per request until a refactor),
+             storage.perVisitor (logs fill the disk), crash.* (the two-stage crash) and offline.cap.
+             Expiries are countdown events (SSL, domain).
 
    hosting   Hosting models (designdoc Module 2): the same capacity bought different ways.
              targetLoad: the load elastic models (on-demand, serverless) scale to keep, below latency.slowAt
@@ -142,7 +149,7 @@ const CONTENT = {
     'perVisitor.compute': { base: 2,    unit: 'req',        desc: 'Requests each visitor makes' },
     'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space; load = posts + logs / capacity' },
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
-    'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
+    'storage.perVisitor': { base: 0.000005, unit: 'GB',     desc: 'Log data each served visitor writes' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
     'shared.speed':       { base: 1,    unit: 'x',          desc: 'Share of its capacity the shared host delivers (noisy neighbours)' },
     'uptime.window':      { base: 86400, unit: 's',         desc: 'Uptime % is a rolling average over about this long' },
@@ -170,6 +177,16 @@ const CONTENT = {
     'auto.write':         { base: 0,    unit: 'taps/s',     desc: 'Posts written automatically' },
     // Flags
     'ssl.autoRenew':      { base: 0,    unit: 'flag',       desc: '1 = SSL renews itself (stops the expiry event)' },
+    'domain.autoRenew':   { base: 0,    unit: 'flag',       desc: '1 = Domain renews itself (stops the expiry event)' },
+    // Decay (designdoc Module 5): neglect slowly pushes the site toward a crash
+    'growth.organic':     { base: 0.1 / 3600, unit: 'x/s',  desc: 'Search audience growth while the site is up (+10% an hour)' },
+    'techDebt.perPost':   { base: 0.002, unit: 'share',     desc: 'Extra requests per visitor each post adds until you refactor' },
+    'techDebt.max':       { base: 1,    unit: 'share',      desc: 'Most tech debt can add to requests per visitor' },
+    // Crashes: within the grace period income pauses and reputation drains; past it customers leave
+    'crash.grace':        { base: 15 * 60, unit: 's',       desc: 'Outage length before customers start leaving' },
+    'crash.churnRate':    { base: 0.1 / 3600, unit: '/s',   desc: 'Share of customers lost per second past the grace period' },
+    'crash.maxLoss':      { base: 0.25, unit: 'share',      desc: 'Most customers one outage can lose' },
+    'offline.cap':        { base: 4 * 3600, unit: 's',      desc: 'Longest time away that is simulated (up to OFFLINE_CAP_MAX)' },
     // Events
     'events.warningMult': { base: 1,    unit: 'x',          desc: 'Multiplier on event warning time (monitoring)' },
     'site.secure':        { base: 1,    unit: 'x',          desc: '0 while the SSL certificate is expired (events)' },
@@ -210,8 +227,9 @@ const CONTENT = {
       baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
 
     // --- Code and engineering ---
-    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-8% requests per visitor',
-      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.92 }] },
+    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-8% requests per visitor, clears tech debt',
+      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.92 }],
+      onBuy: [{ op: 'set', target: 'techDebt', value: 0 }] },
     { id: 'wordpresto', kind: 'oneoff', era: 1, cat: 'code', name: 'WordPresto CMS',
       desc: 'Posts take half the time, but plugins add +25% requests per visitor',
       cost: 75, upkeep: 0.01, effects: [
@@ -239,6 +257,8 @@ const CONTENT = {
         { name: 'Auto-renewing SSL', cost: 150, upkeep: 0.01, desc: 'Never expires',
           effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.1 }, { stat: 'ssl.autoRenew', op: 'add', value: 1 }] },
       ] },
+    { id: 'domainrenew', kind: 'oneoff', era: 1, cat: 'reliability', name: 'Domain auto-renew', desc: 'The domain never expires',
+      cost: 80, upkeep: 0.002, effects: [{ stat: 'domain.autoRenew', op: 'add', value: 1 }] },
     { id: 'autoupdate', kind: 'levelled', era: 1, cat: 'reliability', name: 'Auto-updates', desc: '-20% health decay',
       baseCost: 40, growth: 1.35, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
 
@@ -399,6 +419,15 @@ const CONTENT = {
       preparedBy: [{ upgrade: 'ssl', hint: 'Auto-renewing SSL stops it' }],
       preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
       responses: [{ id: 'renew', name: 'Renew certificate', desc: 'Restarts the clock', cost: 20, when: 'both', endsEvent: true }] },
+    { id: 'domainexpiry', name: 'Domain expires', icon: '🌐', era: 1,
+      desc: 'The domain lapsed: nobody can reach the site',
+      trigger: { type: 'countdown', every: 8 * 3600 },
+      requires: [{ metric: 'earned', gte: 50 }],
+      warning: 1800, duration: null,
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'domainrenew', hint: 'Domain auto-renew stops it' }],
+      preventedBy: [{ stat: 'domain.autoRenew', gte: 1 }],
+      responses: [{ id: 'renewDomain', name: 'Renew domain', desc: 'Restarts the clock', cost: 10, when: 'both', endsEvent: true }] },
     // Shared hosting's con (designdoc Module 2 hosting models): only while most of your capacity is shared
     { id: 'noisy', name: 'Noisy neighbour', icon: '📢', era: 1,
       desc: 'Another site on your shared host hogs it: -30% shared capacity',
@@ -457,6 +486,9 @@ const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled'];
 const RESPONSE_WHEN = ['active', 'warning', 'both'];
 // State fields a response's 'set' op may change
 const RESPONSE_TARGETS = ['logsGB'];
+// State fields an upgrade's onBuy 'set' op may change
+const BUY_TARGETS = ['techDebt'];
+const AUDIENCE_MIN = 0.25;             // outages never shrink the search audience below this multiplier
 const EVENT_DEBUG_WARNING = 10;        // s: longest warning when the debug panel fires an event
 const EVENT_RATE_SMOOTHING = 30;       // s: how quickly a meter's fill-rate estimate follows changes
 const EVENT_FORECAST_HORIZON = 6 * 3600; // s: scheduled waves show on the forecast strip this far ahead
@@ -534,6 +566,8 @@ function validateContent(C) {
         break;
       default: err(w, `unknown kind '${u.kind}'`);
     }
+    if (u.onBuy && !(['levelled', 'oneoff'].includes(u.kind) && Array.isArray(u.onBuy)
+        && u.onBuy.every(op => op.op === 'set' && BUY_TARGETS.includes(op.target) && num(op.value)))) err(w, 'bad onBuy');
   }
 
   C.eras.forEach((e, i) => {
@@ -626,6 +660,10 @@ function validateContent(C) {
     err('stat income.trickle', 'trickle income must exceed the upkeep of the starting setup');
   for (const k of ['income.trickle', 'revenue.conversion', 'revenue.value', 'latency.slowAt'])
     if (!C.stats[k]) err(`stat ${k}`, 'required by the throughput sim');
+  for (const k of ['growth.organic', 'techDebt.perPost', 'techDebt.max', 'crash.grace', 'crash.churnRate', 'crash.maxLoss', 'offline.cap'])
+    if (!C.stats[k]) err(`stat ${k}`, 'required by decay and crashes');
+    else if (!(C.stats[k].base >= 0)) err(`stat ${k}`, 'must be >= 0');
+  if (C.stats['crash.maxLoss'] && !(C.stats['crash.maxLoss'].base <= 1)) err('stat crash.maxLoss', 'must be at most 1');
   if (C.stats['latency.slowAt'] && !(C.stats['latency.slowAt'].base > 0 && C.stats['latency.slowAt'].base < 1))
     err('stat latency.slowAt', 'must be between 0 and 1');
 
@@ -681,6 +719,7 @@ function validateContent(C) {
 const DEBUG = {
   speeds: [1, 10, 100],
   money: [100, 10000, 1000000],
+  away: [10 * 60, 3600, 4 * 3600],   // 'Simulate time away' buttons (s)
   versionTaps: 5,
   tapWindowMs: 2000,
 };
