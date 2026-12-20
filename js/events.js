@@ -27,7 +27,8 @@ const Events = {
   prepFactor(e, field) {
     let sum = 0;
     for (const p of e.preparedBy || []) if (p[field]) sum += p[field] * Sim.lvl(p.upgrade);
-    return Math.max(0, 1 + sum);
+    // Unlimited levels (social media presence lengthens front-page spikes) must not make an event last for ever
+    return Math.min(EVENT_PREP_MAX, Math.max(0, 1 + sum));
   },
   prevented(e) { return !!e.preventedBy?.length && e.preventedBy.every(c => Sim.meets(c)); },
   /** The event could happen now: its era is reached, its requirements hold and nothing prevents it. */
@@ -39,9 +40,11 @@ const Events = {
   /** Steady lead time for clocks (scheduled waves, countdowns), so the forecast doesn't jitter. */
   lead(e) { return e.warning === 'meter' ? 0 : this.mid(e.warning) * this.warnScale(e); },
   rollDuration(e) { return e.duration == null ? null : this.roll(e.duration) * this.prepFactor(e, 'duration'); },
+  /** How hard it hits: preparedBy severity, and for attacks and incidents stat events.threatSeverity. */
+  severity(e) { return this.prepFactor(e, 'severity') * (e.threat ? Math.max(0, Sim.stat('events.threatSeverity')) : 1); },
   /** Effects with ranges rolled and severity applied (how far each is from neutral). */
   rollEffects(e) {
-    const f = this.prepFactor(e, 'severity');
+    const f = this.severity(e);
     return e.effects.map(m => {
       const v = this.roll(m.value);
       return { stat: m.stat, op: m.op, value: m.op === 'mult' ? 1 + (v - 1) * f : v * f };
@@ -66,9 +69,28 @@ const Events = {
     const e = this.def(inst.id);
     inst.phase = 'active';
     inst.left = this.rollDuration(e);
+    inst.age = 0;
     this.fired.push(e.name);
     Sim.dirty();
     Sim.say(`${e.icon || '⚠'} ${e.name}! ${e.desc}`);
+    // One-off damage when it hits (data loss, a breach), scaled by severity like its effects
+    if (e.onHit) this.applyOps(e.onHit, this.severity(e));
+    // Audits: pass or fail on what you have when it hits
+    if (e.passWhen) {
+      const pass = e.passWhen.every(c => Sim.meets(c));
+      this.applyOps((pass ? e.onPass : e.onFail) || [], 1);
+      Sim.say(`${e.icon || '⚠'} ${e.name}: ${pass ? 'passed! The deal is yours' : 'failed. The deal is lost'}`);
+    }
+  },
+  /** Run 'scale' ops on state: x value, with severity f (how far from x1). Stocks and state fields. */
+  applyOps(ops, f) {
+    for (const op of ops) {
+      if (op.op !== 'scale') continue;
+      const k = Math.max(0, 1 + (op.value - 1) * f);
+      if (STOCKS.includes(op.target)) state.stocks[op.target] *= k;
+      else state[op.target] *= k;
+    }
+    Sim.dirty();
   },
 
   end(inst, why) {
@@ -102,7 +124,8 @@ const Events = {
   tick(dt) {
     for (const e of CONTENT.events) this.check(e, dt);
     for (const inst of state.events.slice()) {
-      if (inst.left == null) continue;
+      if (inst.phase === 'active') { inst.age = (inst.age || 0) + dt; this.staffRespond(inst); }
+      if (!state.events.includes(inst) || inst.left == null) continue;
       inst.left -= dt;
       if (inst.left > 0) continue;
       if (inst.phase === 'warning') this.activate(inst); else this.end(inst);
@@ -154,6 +177,16 @@ const Events = {
     }
   },
 
+  /* --- on-call staff (designdoc Module 4 Team: DevOps engineer, SRE on-call) --- */
+  /** Who answers event e for you: its incident tier, if someone is on call for it (null = you). */
+  onCall(e) { return e.incident && Sim.stat('staff.' + e.incident) >= 1 ? e.incident : null; },
+  /** Once an incident has run staff.respondDelay seconds, on-call staff tap its first response they can. */
+  staffRespond(inst) {
+    const e = this.def(inst.id);
+    if (!this.onCall(e) || inst.age < Sim.stat('staff.respondDelay')) return;
+    for (const r of e.responses || []) if (this.responseState(e, r).ok) { this.respond(e.id, r.id, true); return; }
+  },
+
   /* --- responses --- */
   /** Can response r of event e be tapped now? { ok, label } — label explains why not. */
   responseState(e, r) {
@@ -168,7 +201,8 @@ const Events = {
     return { ok: true, label: r.cost ? fmtMoney(r.cost) : '' };
   },
 
-  respond(eventId, respId) {
+  /** Tap response respId of event eventId. byStaff: on-call staff did it (the log line says so). */
+  respond(eventId, respId, byStaff = false) {
     const e = this.def(eventId), r = e?.responses?.find(x => x.id === respId);
     if (!r || !this.responseState(e, r).ok) return false;
     const inst = this.instance(eventId);
@@ -183,8 +217,8 @@ const Events = {
     if (r.endsEvent) {
       const t = e.trigger;
       if (t.type === 'threshold' && !inst.forced && Sim.metric(t.metric) >= t.gte) Sim.say(`${r.name} wasn't enough: still ${e.name.toLowerCase()}`);
-      else this.end(inst, `${r.name} ✓`);
-    } else Sim.say(`${r.name}`);
+      else this.end(inst, byStaff ? `🧑‍🚒 On call: ${r.name} ✓ (${e.name})` : `${r.name} ✓`);
+    } else Sim.say(byStaff ? `🧑‍🚒 On call: ${r.name} (${e.name})` : `${r.name}`);
     Sim.dirty();
     return true;
   },

@@ -34,12 +34,16 @@
    Same seed, same run. The run stops at the time cap, the last era, or an era
    whose gate needs a metric the sim doesn't measure yet.
 
+   --perks plays a later run with Founder Experience perks (task-20 prestige), e.g.
+   --perks playbook=2,seed=1: compare its era times with a run without, to tune the
+   'each run about twice as fast' rule (CONTENT.founder).
+
    Usage:  node tools/balance-bot.js [--hours 24] [--seed 1] [--runs 1] [--niche tech]
-                                     [--horizon 30] [--replan 120] [--verbose] [--json]
+                                     [--horizon 30] [--replan 120] [--perks id=level,...] [--verbose] [--json]
    ============================================================ */
 const { loadEngine } = require('./engine');
 
-const DEFAULTS = { hours: 24, seed: 1, runs: 1, niche: 'tech', horizon: 30, replan: 120, verbose: false, json: false };
+const DEFAULTS = { hours: 24, seed: 1, runs: 1, niche: 'tech', horizon: 30, replan: 120, perks: '', verbose: false, json: false };
 const MAINTAIN_AT = 65;     // % health at or below which the bot does maintenance (the tap gives +35)
 const FULL_EVERY = 10;      // purchases between full re-plans (each re-values every candidate)
 const MAX_ACTS_AT_ONCE = 200; // purchases and switches in one tick before the bot lets a tick pass
@@ -59,9 +63,15 @@ function parseArgs(argv) {
     const v = argv[++i];
     if (v == null) throw new Error(`${a} needs a value`);
     o[k] = typeof DEFAULTS[k] === 'number' ? Number(v) : v;
+    if (k === 'perks' && !/^([a-z]+=\d+)(,[a-z]+=\d+)*$/.test(v)) throw new Error('--perks takes id=level,id=level');
     if (typeof DEFAULTS[k] === 'number' && !(o[k] > 0)) throw new Error(`${a} must be a positive number`);
   }
   return o;
+}
+
+/** 'playbook=2,seed=1' -> { playbook: 2, seed: 1 } */
+function parsePerks(str) {
+  return Object.fromEntries((str || '').split(',').filter(Boolean).map(kv => { const [k, n] = kv.split('='); return [k, Number(n)]; }));
 }
 
 /** "1d 2h 3m 4s", dropping leading zero units. */
@@ -260,7 +270,7 @@ function blockedBy(eng) {
 function runBot(opts) {
   const t0 = Date.now(), ticks0 = ticksPlayed;
   const eng = loadEngine({ seed: opts.seed });
-  eng.reset({ niche: opts.niche });
+  eng.reset({ niche: opts.niche, founder: { perks: parsePerks(opts.perks) } });
   const { Sim, CONTENT } = eng;
   const cap = opts.hours * 3600;
   const eras = CONTENT.eras.map(e => ({ id: e.id, name: e.name, target: e.targetTime, reachedAt: null, buys: 0, longestGap: 0, nextWait: 0, down: 0 }));
@@ -372,7 +382,8 @@ function report(results, opts) {
   const r0 = results[0];
   const lines = [];
   const seeds = results.length > 1 ? `seeds ${opts.seed}-${opts.seed + results.length - 1}` : `seed ${opts.seed}`;
-  lines.push(`Uptime Tycoon v${r0.version}: balancing bot, ${seeds}, niche ${opts.niche}, horizon ${opts.horizon}s, re-plan ${opts.replan}s`);
+  lines.push(`Uptime Tycoon v${r0.version}: balancing bot, ${seeds}, niche ${opts.niche}, horizon ${opts.horizon}s, re-plan ${opts.replan}s` +
+    (opts.perks ? `, founder perks ${opts.perks}` : ''));
   lines.push('');
   const head = ['Era', 'Reached', 'Target', 'vs target', 'Buys', 'Longest gap', 'Next buy', 'Down'];
   if (results.length > 1) head.splice(2, 0, 'Range');
@@ -421,6 +432,11 @@ function main() {
   if (errs.length) { console.error('CONTENT has problems:\n' + errs.join('\n')); process.exit(1); }
   const niches = check.CONTENT.eras[0].variants.map(v => v.id);
   if (!niches.includes(opts.niche)) { console.error(`Unknown niche ${opts.niche}: one of ${niches.join(', ')}`); process.exit(2); }
+  for (const [id, n] of Object.entries(parsePerks(opts.perks))) {
+    const p = check.Sim.perk(id);
+    if (!p) { console.error(`Unknown perk ${id}: one of ${check.CONTENT.founder.perks.map(x => x.id).join(', ')}`); process.exit(2); }
+    if (n > check.Sim.perkMax(p)) { console.error(`Perk ${id} has at most ${check.Sim.perkMax(p)} levels`); process.exit(2); }
+  }
   const results = [];
   for (let i = 0; i < opts.runs; i++) results.push(runBot({ ...opts, seed: opts.seed + i }));
   console.log(opts.json ? JSON.stringify(results.length === 1 ? results[0] : results, null, 2) : report(results, opts));

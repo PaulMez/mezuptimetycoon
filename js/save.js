@@ -52,6 +52,10 @@ const Save = {
     const tally = newState().tally;
     for (const k in tally) { const v = saved.tally?.[k]; if (typeof v === 'number' && v >= 0) tally[k] = v; }
     s.tally = tally;
+    // Eras 5-9 (task-19): sellers, customers, merchants
+    const stocks = newState().stocks;
+    for (const k in stocks) { const v = saved.stocks?.[k]; if (typeof v === 'number' && v >= 0 && isFinite(v)) stocks[k] = v; }
+    s.stocks = stocks;
     const w = saved.window, n = CONTENT.progression.windowBuckets;
     const okList = a => Array.isArray(a) && a.length === n && a.every(v => typeof v === 'number' && v >= 0);
     s.window = w && okList(w.served) && okList(w.revenue) && Number.isInteger(w.i) && w.i >= 0 && w.i < n && w.t >= 0
@@ -71,7 +75,8 @@ const Save = {
     if (!(typeof s.techDebt === 'number' && s.techDebt >= 0 && isFinite(s.techDebt))) s.techDebt = 0;
     const o = s.outage, okNum = v => typeof v === 'number' && v >= 0 && isFinite(v);
     s.outage = o && typeof o === 'object' && okNum(o.t) && okNum(o.kept) && o.kept <= 1 && okNum(o.lostSubs) && okNum(o.lostAudience)
-      ? { t: o.t, cause: String(o.cause || 'The site went down'), kept: o.kept, lostSubs: o.lostSubs, lostAudience: o.lostAudience } : null;
+      ? { t: o.t, cause: String(o.cause || 'The site went down'), kept: o.kept, lostSubs: o.lostSubs, lostAudience: o.lostAudience,
+          lostStocks: Object.fromEntries(STOCKS.filter(k => okNum(o.lostStocks?.[k])).map(k => [k, o.lostStocks[k]])) } : null;
     // Events: drop ones removed from the content; saves from before task-09 have no event fields
     const statsOk = list => Array.isArray(list) && list.every(m => CONTENT.stats[m.stat]);
     if (!Array.isArray(s.events)) s.events = [];
@@ -86,8 +91,28 @@ const Save = {
     s.mods = s.mods.filter(m => statsOk(m.effects) && !String(m.source).startsWith('event:')
       && (m.remaining == null ? s.events.some(x => x.id === m.event) : typeof m.remaining === 'number'));
     s.startup = Startup.clean(s.startup);
+    // Saves from before task-20 have no runStarted: a run already set up has had its start
+    s.runStarted = typeof saved.runStarted === 'boolean' ? saved.runStarted : !!s.startup;
+    s.founder = this.hydrateFounder(saved.founder);
     Sim.dirty();
     return s;
+  },
+
+  /** Founder Experience (task-20), checked field by field: what survives selling the company. */
+  hydrateFounder(saved) {
+    const f = newFounder();
+    if (!saved || typeof saved !== 'object') return f;
+    const whole = v => Number.isInteger(v) && v >= 0;
+    const secs = v => typeof v === 'number' && isFinite(v) && v >= 0;
+    if (whole(saved.fx)) f.fx = saved.fx;
+    if (whole(saved.earned)) f.earned = Math.max(saved.earned, f.fx);
+    if (whole(saved.runs)) f.runs = saved.runs;
+    for (const p of FOUNDER_PERKS) { const n = saved.perks?.[p.id]; if (whole(n) && n > 0) f.perks[p.id] = Math.min(n, Sim.perkMax(p)); }
+    const l = saved.last;
+    if (l && typeof l === 'object' && ['ipo', 'acquisition'].includes(l.kind) && whole(l.fx) && Sim.era(l.era) && secs(l.time))
+      f.last = { kind: l.kind, fx: l.fx, era: l.era, time: l.time, name: String(l.name || '').slice(0, CONTENT.setup.nameMax) };
+    if (secs(saved.bestIpo)) f.bestIpo = saved.bestIpo;
+    return f;
   },
 
   /** A saved fleet, checked field by field; anything missing or broken gets the fresh default. */
@@ -150,8 +175,9 @@ const Save = {
   catchUp(seconds) {
     if (!(seconds > 1) || !state.startup) return; // no run yet: nothing to simulate
     const cap = Sim.offlineCap(), capped = Math.min(seconds, cap);
-    const start = { money: state.money, subscribers: state.subscribers, audience: state.audience,
-                    reputation: state.reputation, posts: state.posts, lostSubs: state.outage?.lostSubs || 0 };
+    const start = { money: state.money, subscribers: state.subscribers, audience: state.audience, stocks: { ...state.stocks },
+                    reputation: state.reputation, posts: state.posts, lostSubs: state.outage?.lostSubs || 0,
+                    lostStocks: { ...(state.outage?.lostStocks || {}) } };
     const wasDown = !!state.outage;
     Events.fired = [];
     const ticks = Math.floor(capped * TICK_RATE);
@@ -174,6 +200,7 @@ const Save = {
       earned: state.money - start.money,
       posts: state.posts - start.posts,
       subscribers: state.subscribers - start.subscribers,
+      stocks: Object.fromEntries(STOCKS.map(k => [k, state.stocks[k] - (start.stocks[k] || 0)])),
       repFrom: start.reputation, repTo: state.reputation,
       events: Object.entries(counts),
       ongoing: state.events.filter(x => x.phase === 'active').map(x => Sim.event(x.id).name),
@@ -182,6 +209,7 @@ const Save = {
         at: crashAt, wasDown, cause: o.cause, fix: Sim.crashFix(), down: o.t,
         grace: Sim.stat('crash.grace'), maxLoss: Sim.stat('crash.maxLoss'),
         lostSubs: o.lostSubs - (wasDown ? start.lostSubs : 0),
+        lostStocks: Object.fromEntries(STOCKS.map(k => [k, (o.lostStocks?.[k] || 0) - (wasDown ? start.lostStocks[k] || 0 : 0)])),
         lostAudience: start.audience > 0 ? 1 - state.audience / start.audience : 0,
         capped: o.kept <= 1 - Sim.stat('crash.maxLoss') + 1e-9,
       } : null,
@@ -197,7 +225,8 @@ const Save = {
     if (r.crash) {
       const c = r.crash;
       msg += c.wasDown ? `. Still down: ${c.cause}` : `. Crashed after ${fmtDuration(c.at)}: ${c.cause}`;
-      if (c.lostSubs >= 1) msg += `. ${fmtNum(Math.floor(c.lostSubs))} subscribers left`;
+      const lost = Sim.lostText(c);
+      if (lost) msg += `. ${lost} left`;
       msg += `. ${c.fix}!`;
     } else if (r.ongoing.length) msg += `. Still happening: ${r.ongoing.join(', ')}!`;
     return msg;
