@@ -94,6 +94,27 @@
              storage.perVisitor (logs fill the disk), crash.* (the two-stage crash) and offline.cap.
              Expiries are countdown events (SSL, domain).
 
+   hosting   Hosting models (designdoc Module 2): the same capacity bought different ways.
+             targetLoad: the load elastic models (on-demand, serverless) scale to keep, below latency.slowAt
+             spikeBill: { window (s, the running average of the bill), jump (x that average), min ($/s) }:
+                        when the bill jumps that far the log warns of a spike bill
+             models: [{ id, name, brand, era (unlocks), billing, desc, pros, cons, ... }]
+               billing 'plan'      the starting shared host: its capacity is the capacity.* stats, grown by the
+                                   upgrade row named in plan, times stat shared.speed (the 'noisy' event
+                                   slows it while you still lean on shared hosting)
+               billing 'flat'      servers bought one at a time. upfront ($ per server), running ($/s per server,
+                                   billed while you own it, busy or idle), delay (s or [min, max] until it is online),
+                                   capacity: { compute, bandwidth } per server, effects (modifiers per server online,
+                                   e.g. management burden on health.decay), refund (share of upfront back on release),
+                                   locked (true = can't be released), failures: { mtbf, repair } (s): hardware
+                                   failure eligibility; each server online fails on average every mtbf seconds and
+                                   is offline for repair seconds
+               billing 'ondemand'  instances start themselves to hold targetLoad, up to the cap the player sets.
+                                   running ($/s per instance while it runs), spinUp (s), capacity per instance
+               billing 'serverless' takes whatever load is left above targetLoad, no limit. perRequest ($),
+                                   coldBounce (share of its visitors who leave on a cold start), coldLatency (ms)
+             Hosting bills count with upkeep: never more than the revenue that tick (net >= trickle).
+
    setup     Startup setup screen (task-07): names (🎲 ideas), domainSuffix (added to a bare
              domain), nameMax / domainMax (characters), effectLabels (short stat names shown
              on the niche cards).
@@ -130,6 +151,7 @@ const CONTENT = {
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
     'storage.perVisitor': { base: 0.000005, unit: 'GB',     desc: 'Log data each served visitor writes' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
+    'shared.speed':       { base: 1,    unit: 'x',          desc: 'Share of its capacity the shared host delivers (noisy neighbours)' },
     'uptime.window':      { base: 86400, unit: 's',         desc: 'Uptime % is a rolling average over about this long' },
     // Money
     // revenue/s = served/s x conversion x value (designdoc Module 2)
@@ -191,18 +213,13 @@ const CONTENT = {
       baseCost: 30, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.12 }] },
 
     // --- Compute ---
-    { id: 'hosting', kind: 'levelled', era: 1, cat: 'compute', name: 'Hosting plan', baseName: 'GoGrandad Shared Basic',
+    // The shared hosting plan. Bigger machines (VPS, dedicated, cloud, owned) are hosting models: see CONTENT.hosting
+    { id: 'hosting', kind: 'levelled', era: 1, cat: 'compute', name: 'Shared hosting plan', baseName: 'GoGrandad Shared Basic',
       tiers: [
         { name: 'GoGrandad Shared Plus',     era: 1, cost: 60,    upkeep: 0.02, desc: '+20 req/s',
           effects: [{ stat: 'capacity.compute', op: 'add', value: 20 }] },
         { name: 'GoGrandad Shared Business', era: 1, cost: 400,   upkeep: 0.08, desc: '+60 req/s',
           effects: [{ stat: 'capacity.compute', op: 'add', value: 60 }] },
-        { name: 'VPS',                       era: 2, cost: 1e4,   upkeep: 2,    desc: '+400 req/s',
-          effects: [{ stat: 'capacity.compute', op: 'add', value: 400 }] },
-        { name: 'Dedicated server',          era: 3, cost: 1e7,   upkeep: 2000, desc: '+4K req/s',
-          effects: [{ stat: 'capacity.compute', op: 'add', value: 4000 }] },
-        { name: 'Bare metal',                era: 4, cost: 1e10,  upkeep: 2e6,  desc: '+40K req/s',
-          effects: [{ stat: 'capacity.compute', op: 'add', value: 40000 }] },
       ] },
 
     // --- Data and storage ---
@@ -309,6 +326,52 @@ const CONTENT = {
     windowBuckets: 24,  // the rolling day is kept as 24 'hours'
   },
 
+  // Hosting models (designdoc Module 2): how you pay changes the strategy. No model is best.
+  // Unit sizes grow ~10x per unlock era and upfront costs ~1,000x (progression.costStep); running prices per
+  // req/s fall from VPS to own DC, with on-demand and serverless the dearest per unit but zero when idle.
+  // Provisioning times are compressed for play: 'hours' are minutes, 'days' are hours.
+  hosting: {
+    targetLoad: 0.6,
+    spikeBill: { window: 60, jump: 2, min: 1 },
+    models: [
+      { id: 'shared', name: 'Shared hosting', brand: 'GoGrandad', era: 1, billing: 'plan', plan: 'hosting',
+        desc: 'A slice of a busy server', pros: 'Cheapest way to start', cons: 'Tiny ceiling, noisy neighbours' },
+      { id: 'vps', name: 'VPS', brand: 'DigitalPuddle', era: 2, billing: 'flat',
+        desc: 'Your own virtual server', pros: 'Cheap, predictable, online in a minute', cons: 'You patch it: each one adds health decay',
+        upfront: 0, running: 3, delay: 60, capacity: { compute: 400, bandwidth: 100 }, refund: 0,
+        effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }] },
+      { id: 'dedicated', name: 'Rented dedicated server', brand: 'Hetznerd', era: 3, billing: 'flat',
+        desc: 'A whole rented machine', pros: 'Lots of power per dollar', cons: 'Setup fee, slow to provision, hardware fails',
+        upfront: 1e6, running: 24, delay: [900, 2700], capacity: { compute: 6000, bandwidth: 1500 }, refund: 0,
+        effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }],
+        failures: { mtbf: 4 * 3600, repair: 300 } },
+      { id: 'ondemand', name: 'Cloud on-demand', brand: 'AWZ', era: 4, billing: 'ondemand',
+        desc: 'Instances that start themselves when load climbs', pros: 'Scales in seconds, pay only while running',
+        cons: 'Dearest per unit; surprise bills in spikes',
+        running: 2000, spinUp: 10, capacity: { compute: 40000, bandwidth: 10000 } },
+      { id: 'reserved', name: 'Cloud reserved', brand: 'AWZ', era: 5, billing: 'flat',
+        desc: 'Commit to cloud capacity up front', pros: 'Cheapest cloud for your steady baseline',
+        cons: 'Locked in: billed even when idle',
+        upfront: 1e12, running: 4000, delay: 5, capacity: { compute: 400000, bandwidth: 100000 }, refund: 0, locked: true },
+      { id: 'serverless', name: 'Serverless and edge functions', brand: 'Cloudflair', era: 6, billing: 'serverless',
+        desc: 'Takes any load your servers can\'t, billed per request', pros: 'No idle cost, absorbs any spike',
+        cons: 'Cold starts lose visitors; costly at steady volume',
+        perRequest: 0.08, coldBounce: 0.05, coldLatency: 300 },
+      { id: 'colocation', name: 'Owned servers (colocation)', brand: 'Rackety', era: 7, billing: 'flat',
+        desc: 'Buy hardware and rack it in a rented cage', pros: 'Lowest running cost; hardware is an asset (half back on sale)',
+        cons: 'Very high upfront, days to arrive, failures are yours',
+        upfront: 1e18, running: 40000, delay: [3600, 3 * 3600], capacity: { compute: 4e7, bandwidth: 1e7 }, refund: 0.5,
+        effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }],
+        failures: { mtbf: 2 * 3600, repair: 1800 } },
+      { id: 'owndc', name: 'Own data centre', brand: 'Your own', era: 9, billing: 'flat',
+        desc: 'Build a data centre, one hall at a time', pros: 'Lowest cost of all at endgame scale',
+        cons: 'Enormous build cost, weeks per hall, power limits',
+        upfront: 1e24, running: 1.6e6, delay: [6 * 3600, 12 * 3600], capacity: { compute: 4e9, bandwidth: 1e9 }, refund: 0.3,
+        effects: [{ stat: 'health.decay', op: 'add', value: 0.05 }],
+        failures: { mtbf: 3600, repair: 3600 } },
+    ],
+  },
+
   // Startup setup screen (designdoc Module 7). Niches are the era 1 variants above.
   setup: {
     names: ['Byte Bakery', 'Pixel Pantry', 'Cloud Nine Notes', 'Tiny Tabs', 'Ping Pong Press', 'Null Pointer',
@@ -365,6 +428,13 @@ const CONTENT = {
       preparedBy: [{ upgrade: 'domainrenew', hint: 'Domain auto-renew stops it' }],
       preventedBy: [{ stat: 'domain.autoRenew', gte: 1 }],
       responses: [{ id: 'renewDomain', name: 'Renew domain', desc: 'Restarts the clock', cost: 10, when: 'both', endsEvent: true }] },
+    // Shared hosting's con (designdoc Module 2 hosting models): only while most of your capacity is shared
+    { id: 'noisy', name: 'Noisy neighbour', icon: '📢', era: 1,
+      desc: 'Another site on your shared host hogs it: -30% shared capacity',
+      trigger: { type: 'random', meanInterval: 15 * 60, minGap: 5 * 60 },
+      requires: [{ metric: 'sharedShare', gte: 0.25 }],
+      warning: 0, duration: [30, 90],
+      effects: [{ stat: 'shared.speed', op: 'mult', value: 0.7 }] },
   ],
 };
 
@@ -382,6 +452,7 @@ const METRIC_INFO = {
   merchants:       { label: 'merchants',         fmt: 'count' },
   valuation:       { label: 'IPO valuation',     fmt: 'money' },
   storageLoad:     { label: 'storage used',      fmt: 'pct', measured: true },
+  sharedShare:     { label: 'capacity on shared hosting', fmt: 'pct', measured: true },
 };
 const METRICS = Object.keys(METRIC_INFO);
 // Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
@@ -401,6 +472,12 @@ function upkeepOf(levels, C = CONTENT) {
   }
   return sum;
 }
+// Hosting models by billing kind (designdoc Module 2)
+const HOSTING = CONTENT.hosting.models;
+const FLEET = HOSTING.filter(m => m.billing === 'flat');      // bought server by server
+const HOSTING_BY = Object.fromEntries(HOSTING.filter(m => m.billing !== 'flat').map(m => [m.billing, m])); // plan, ondemand, serverless
+const HOSTING_RESOURCES = ['compute', 'bandwidth'];            // what servers add (storage is the disk upgrade)
+
 // Levels a new game starts with (none): the trickle must beat this setup's upkeep
 const STARTING_LEVELS = {};
 
@@ -530,6 +607,46 @@ function validateContent(C) {
         err(`upgrade ${u.id}`, `era ${es[i]} tier costs x${Math.round(perEra)} per era, expected ~x${pr.costStep}`);
     }
   }
+  const ho = C.hosting || {};
+  if (!(num(ho.targetLoad) && ho.targetLoad > 0 && ho.targetLoad < 1)) err('hosting', 'targetLoad must be between 0 and 1');
+  if (C.stats['latency.slowAt'] && num(ho.targetLoad) && ho.targetLoad >= C.stats['latency.slowAt'].base)
+    err('hosting', 'targetLoad should be below latency.slowAt, or elastic capacity only scales once visitors suffer');
+  const sb = ho.spikeBill || {};
+  if (!(num(sb.window) && sb.window > 0 && num(sb.jump) && sb.jump > 1 && num(sb.min) && sb.min >= 0)) err('hosting', 'spikeBill needs window > 0, jump > 1, min >= 0');
+  const hIds = new Set();
+  const capOk = (w, cap) => {
+    if (!cap || typeof cap !== 'object') return err(w, 'needs capacity { compute, bandwidth }');
+    for (const r of HOSTING_RESOURCES) if (!(num(cap[r]) && cap[r] >= 0)) err(w, `capacity.${r} must be a number >= 0`);
+    for (const r in cap) if (!HOSTING_RESOURCES.includes(r)) err(w, `capacity: unknown resource '${r}'`);
+  };
+  for (const m of ho.models || []) {
+    const w = `hosting ${m.id}`;
+    if (!m.id || hIds.has(m.id)) err(w, 'missing or duplicate id');
+    hIds.add(m.id);
+    if (!m.name) err(w, 'missing name');
+    if (!eraOk(m.era)) err(w, 'era must be an era id');
+    if (m.billing === 'plan') {
+      if (!ids.has(m.plan)) err(w, `plan must name an upgrade, not '${m.plan}'`);
+    } else if (m.billing === 'flat') {
+      if (!(num(m.upfront) && m.upfront >= 0 && num(m.running) && m.running >= 0)) err(w, 'needs upfront and running >= 0');
+      if (!((num(m.delay) && m.delay >= 0) || (isRange(m.delay) && m.delay[0] >= 0))) err(w, 'delay must be seconds or [min, max]');
+      if (!(num(m.refund) && m.refund >= 0 && m.refund <= 1)) err(w, 'refund must be 0..1');
+      capOk(w, m.capacity);
+      if (m.effects) mods(w, m.effects);
+      if (m.failures && !(num(m.failures.mtbf) && m.failures.mtbf > 0 && num(m.failures.repair) && m.failures.repair > 0))
+        err(w, 'failures needs mtbf > 0 and repair > 0');
+    } else if (m.billing === 'ondemand') {
+      if (!(num(m.running) && m.running >= 0 && num(m.spinUp) && m.spinUp >= 0)) err(w, 'needs running and spinUp >= 0');
+      capOk(w, m.capacity);
+      if (!HOSTING_RESOURCES.some(r => m.capacity?.[r] > 0)) err(w, 'instances must add some capacity');
+    } else if (m.billing === 'serverless') {
+      if (!(num(m.perRequest) && m.perRequest >= 0)) err(w, 'needs perRequest >= 0');
+      if (!(num(m.coldBounce) && m.coldBounce >= 0 && m.coldBounce < 1 && num(m.coldLatency) && m.coldLatency >= 0)) err(w, 'needs coldBounce 0..1 and coldLatency >= 0');
+    } else err(w, `unknown billing '${m.billing}'`);
+  }
+  for (const kind of ['plan', 'ondemand', 'serverless'])
+    if ((ho.models || []).filter(m => m.billing === kind).length > 1) err('hosting', `at most one '${kind}' model`);
+
   const era1Variants = C.eras[0]?.variants || [];
   if (!era1Variants.length) err('era 1', 'needs variants (the niches on the setup screen)');
   for (const v of era1Variants) if (!v.post) err(`era 1 variant ${v.id}`, 'needs post (flavour text)');

@@ -35,6 +35,8 @@ const DebugUI = {
       b.dataset.era = e.id;
       return b;
     });
+    button('debug-hosting', 'Hardware failure', () => { if (!Sim.hardwareFailure()) Sim.say('No dedicated or owned server online to fail'); this.refresh(); });
+    button('debug-hosting', 'Finish orders', () => { Sim.finishFleet(); Sim.tick(); this.refresh(); });
     if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';
     for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
 
@@ -69,7 +71,11 @@ const DebugUI = {
       lines.push(`Served ${fmtNum(L.served)}/s, bounced ${fmtNum(L.bounced)}/s, dropped ${fmtNum(L.dropped)}/s · ${isFinite(L.latency) ? Math.round(L.latency) + ' ms' : 'down'}`);
       lines.push('Streams/s: ' + Sim.streams().map(m => `${m.id} ${fmtMoney(L.streams?.[m.id] || 0)}`).join(', ')
         + ` · day: ${fmtNum(Sim.metric('visitorsPerDay'))} visitors, ${fmtMoney(Sim.windowSum('revenue'))}`);
-      lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
+      lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep+hosting ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
+      const f = state.fleet, h = L.hosting;
+      lines.push(`Hosting ${fmtMoney(h.total)}/s (flat ${fmtMoney(h.flat)}, on-demand ${fmtMoney(h.ondemand)}, serverless ${fmtMoney(h.serverless)}) · `
+        + FLEET.filter(m => f.units[m.id] || Sim.ordering(m.id)).map(m => `${m.id} ${Sim.online(m.id)}/${f.units[m.id]}+${Sim.ordering(m.id)}`).join(', ')
+        + ` · od ${f.odActive}+${f.odBooting.length}/${f.odCap}`);
     }
     const o = state.outage;
     lines.push(`Decay: audience x${state.audience.toFixed(2)} · tech debt +${Math.round(state.techDebt * 100)}% req · disk ${pct(Sim.metric('storageLoad'))}`
