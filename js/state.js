@@ -1,0 +1,31 @@
+'use strict';
+
+/* ============================================================
+   GAME STATE
+   ============================================================ */
+const ROW = Object.fromEntries(CONTENT.upgrades.map(u => [u.id, u]));
+const OWNABLE = CONTENT.upgrades.filter(u => u.kind === 'levelled' || u.kind === 'oneoff');
+const TAPS = CONTENT.upgrades.filter(u => u.kind === 'tap');
+const SLIDERS = CONTENT.upgrades.filter(u => u.kind === 'slider');
+
+function newState() {
+  return {
+    money: 0,
+    totalEarned: 0,
+    posts: 0,
+    subscribers: 0,
+    health: 100,
+    reputation: CONTENT.stats['reputation.start'].base,  // 0..1
+    logsGB: 0,    // storage used by logs (posts add theirs on top)
+    boosts: [],   // { source, channel, visitors, remaining }
+    mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
+    cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
+    autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
+    upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
+    sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.min])),
+    era: 1,
+    simTime: 0,
+    startup: null, // { name, domain, niche } from the setup screen; null until the player sets up a run
+  };
+}
+let state = newState();
