@@ -12,7 +12,7 @@ tasks:
   - id: task-02
     name: Add localStorage save, export/import and offline catch-up
     description: "Save to localStorage every 10s and on visibilitychange with a saveVersion field and migrate() stub, export/import the save as a base64 string, and on load simulate time since last save (cap 8h for now, per designdoc Module 1). Acceptance: closing and reopening the page on a phone shows money kept growing while away."
-    status: ready
+    status: done
     size: medium
     priority: high
     dependencies: [task-01]

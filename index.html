@@ -93,7 +93,23 @@
   .action.urgent { border-color: var(--bad); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { border-color: var(--panel-2); } }
 
-  footer { display: flex; justify-content: center; }
+  footer { display: flex; justify-content: center; align-items: center; gap: 8px; }
+  .foot-btn { min-height: 32px; padding: 0 14px; border: 1px solid var(--panel-2); border-radius: 8px; background: none; color: var(--muted); font-size: 12px; }
+
+  dialog {
+    width: min(92vw, 440px); border: 1px solid var(--panel-2); border-radius: 16px;
+    background: var(--panel); color: var(--text); padding: 16px;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h3 { margin: 0 0 8px; }
+  dialog .hint { font-size: 13px; color: var(--muted); margin: 6px 0; }
+  dialog textarea {
+    width: 100%; margin: 8px 0; padding: 8px; border: 1px solid var(--panel-2); border-radius: 8px;
+    background: var(--bg); color: var(--text); font: 12px ui-monospace, monospace; resize: none;
+    -webkit-user-select: text; user-select: text;
+  }
+  dialog .row { display: flex; gap: 8px; }
+  .wide { flex: 1; width: 100%; min-height: var(--tap); margin: 4px 0; border: 1px solid var(--panel-2); border-radius: 10px; background: var(--panel-2); font-weight: 600; }
   #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }
 </style>
 </head>
@@ -120,8 +136,24 @@
     <div id="upgrades" style="display:flex;flex-direction:column;gap:8px"></div>
   </main>
   <div class="actions" id="actions"></div>
-  <footer><button id="version" type="button"></button></footer>
+  <footer>
+    <button id="save-btn" class="foot-btn" type="button">Save</button>
+    <button id="version" type="button"></button>
+  </footer>
 </div>
+
+<dialog id="save-dialog">
+  <h3>Save</h3>
+  <p class="hint" id="save-info"></p>
+  <button type="button" class="wide" id="export-btn">Export save</button>
+  <textarea id="save-text" rows="5" placeholder="Exported save appears here. To import, paste a save and tap Import." spellcheck="false"></textarea>
+  <div class="row">
+    <button type="button" class="wide" id="copy-btn">Copy</button>
+    <button type="button" class="wide" id="import-btn">Import</button>
+  </div>
+  <p class="hint" id="save-msg"></p>
+  <button type="button" class="wide" id="close-save">Close</button>
+</dialog>
 
 <script>
 'use strict';
@@ -129,7 +161,11 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
+const SAVE_KEY = 'uptimeTycoon.save';
+const SAVE_VERSION = 1;
+const SAVE_INTERVAL_MS = 10000;
+const OFFLINE_CAP_SECONDS = 8 * 3600; // designdoc Module 6 later lowers this to 4h base + upgrades
 const TICK_RATE = 10;
 const TICK_DT = 1 / TICK_RATE;
 const MAX_TICKS_PER_FRAME = 250;
@@ -327,11 +363,111 @@ const Sim = {
 };
 
 /* ============================================================
-   SAVE SYSTEM — placeholder; implemented in task-02
+   SAVE SYSTEM — localStorage, versioned, export/import, offline catch-up
    ============================================================ */
 const Save = {
-  load() { /* task-02 */ },
-  save() { /* task-02 */ },
+  /** Wrap state for storage. */
+  pack() {
+    return JSON.stringify({ saveVersion: SAVE_VERSION, gameVersion: VERSION, savedAt: Date.now(), state });
+  },
+
+  /** Upgrade an older save object in place to SAVE_VERSION. */
+  migrate(data) {
+    // if (data.saveVersion < 2) { ...convert...; data.saveVersion = 2; }
+    if (data.saveVersion > SAVE_VERSION) throw new Error('Save is from a newer version of the game');
+    return data;
+  },
+
+  /** Merge saved state onto a fresh state so newly added fields/upgrades get defaults. */
+  hydrate(saved) {
+    const fresh = newState();
+    const s = Object.assign(fresh, saved);
+    s.upgrades = Object.assign(newState().upgrades, saved.upgrades);
+    s.cooldowns = Object.assign(newState().cooldowns, saved.cooldowns);
+    for (const id in s.upgrades) if (!Sim.def(id)) delete s.upgrades[id]; // removed content
+    if (!Array.isArray(s.boosts)) s.boosts = [];
+    return s;
+  },
+
+  /** Parse a packed save string; returns { state, savedAt } or throws. */
+  unpack(json) {
+    const data = this.migrate(JSON.parse(json));
+    if (!data || typeof data.state !== 'object') throw new Error('Not a valid save');
+    return { state: this.hydrate(data.state), savedAt: data.savedAt || Date.now() };
+  },
+
+  save() {
+    try { localStorage.setItem(SAVE_KEY, this.pack()); } catch (e) { console.warn('Save failed', e); }
+  },
+
+  /** Load from localStorage and simulate the time away. */
+  load() {
+    let raw;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { return; }
+    if (!raw) return;
+    try {
+      const { state: loaded, savedAt } = this.unpack(raw);
+      state = loaded;
+      this.catchUp((Date.now() - savedAt) / 1000);
+    } catch (e) {
+      console.warn('Could not load save, starting fresh', e);
+    }
+  },
+
+  /** Run the sim for `seconds` of real time away (capped) and report the result. */
+  catchUp(seconds) {
+    if (!(seconds > 1)) return;
+    const capped = Math.min(seconds, OFFLINE_CAP_SECONDS);
+    const ticks = Math.floor(capped * TICK_RATE);
+    const startMoney = state.money;
+    let downAt = null;
+    for (let i = 0; i < ticks; i++) {
+      Sim.tick();
+      if (downAt === null && state.health <= 0) downAt = i / TICK_RATE;
+    }
+    const earned = state.money - startMoney;
+    let msg = `While you were away (${fmtDuration(capped)}${seconds > capped ? ', capped' : ''}): ${earned >= 0 ? '+' : ''}${fmtMoney(earned)}`;
+    if (downAt !== null) msg += `. Site went down after ${fmtDuration(downAt)}. Do maintenance!`;
+    Sim.messages = [];
+    Sim.say(msg);
+  },
+
+  /** Base64 of the packed save, safe for any characters. */
+  exportString() {
+    return btoa(unescape(encodeURIComponent(this.pack())));
+  },
+
+  importString(str) {
+    let json;
+    try { json = decodeURIComponent(escape(atob(str.trim()))); JSON.parse(json); }
+    catch (e) { throw new Error("that doesn't look like an Uptime Tycoon save"); }
+    const { state: loaded } = this.unpack(json); // no offline catch-up for imports
+    state = loaded;
+    this.save();
+  },
+
+  init() {
+    this.load();
+    // Skip while hidden: the sim is paused then, and a fresh savedAt would hide the time away from resume()
+    setInterval(() => { if (document.visibilityState !== 'hidden') this.save(); }, SAVE_INTERVAL_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.save();
+      else this.resume();
+    });
+    window.addEventListener('pagehide', () => this.save());
+  },
+
+  /** Tab came back to the foreground without a reload (phone woke up, app switch). */
+  resume() {
+    let raw;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { return; }
+    if (!raw) return;
+    try {
+      const { savedAt } = JSON.parse(raw);
+      const away = (Date.now() - savedAt) / 1000;
+      if (away > 5) { this.catchUp(away); this.save(); Loop.last = performance.now(); Loop.acc = 0; }
+    } catch (e) { /* ignore */ }
+  },
 };
 
 /* ============================================================
@@ -350,6 +486,12 @@ function fmtNum(n) {
     suffix = String.fromCharCode(97 + Math.floor(i / 26) % 26) + String.fromCharCode(97 + i % 26);
   }
   return scaled.toFixed(scaled < 100 ? 1 : 0) + suffix;
+}
+function fmtDuration(sec) {
+  sec = Math.floor(sec);
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60);
+  return h > 0 ? `${h}h ${m % 60}m` : `${m}m ${sec % 60}s`;
 }
 function fmtMoney(n) {
   const sign = n < 0 ? '-' : '';
@@ -488,8 +630,35 @@ const Loop = {
 /* ============================================================
    BOOT
    ============================================================ */
-Save.load();
+const SaveUI = {
+  init() {
+    const dlg = $('save-dialog'), text = $('save-text'), msg = $('save-msg');
+    const show = (m) => { msg.textContent = m; };
+    $('save-btn').addEventListener('click', () => {
+      Save.save();
+      $('save-info').textContent = 'Your game saves automatically on this phone every 10s. Export a copy to keep it safe or move it to another browser.';
+      text.value = ''; show('');
+      dlg.showModal();
+    });
+    $('export-btn').addEventListener('click', () => { text.value = Save.exportString(); text.select(); show('Exported. Copy it somewhere safe.'); });
+    $('copy-btn').addEventListener('click', async () => {
+      if (!text.value) text.value = Save.exportString();
+      try { await navigator.clipboard.writeText(text.value); show('Copied to clipboard.'); }
+      catch (e) { text.select(); show('Select the text and copy it manually.'); }
+    });
+    $('import-btn').addEventListener('click', () => {
+      if (!text.value.trim()) { show('Paste a save first.'); return; }
+      if (!confirm('Replace your current game with this save?')) return;
+      try { Save.importString(text.value); Sim.messages = []; Sim.say('Save imported.'); Sim.tick(); dlg.close(); }
+      catch (e) { show('That save could not be read: ' + e.message); }
+    });
+    $('close-save').addEventListener('click', () => dlg.close());
+  },
+};
+
+Save.init();
 UI.init();
+SaveUI.init();
 Sim.tick();
 Loop.start();
 </script>
