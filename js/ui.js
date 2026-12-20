@@ -27,8 +27,20 @@ const Effects = {
     const t = Sim.traffic();
     o.visitors = CHANNELS.reduce((sum, c) => sum + t[c], 0);
     const served = Sim.last.served || 0;
-    o.income = served * Sim.revenuePerVisitor();
-    o.signups = served * Sim.stat('newsletter.signupRate') * 60;
+    const directShare = Sim.last.visitors > 0 ? (Sim.last.traffic?.direct || 0) / Sim.last.visitors : 0; // direct visitors already know you: they don't sign up
+    o.income = served * Sim.revenuePerVisitor() + Sim.otherRevenue(fixed);
+    for (const k of STOCKS) if (Sim.stockActive(k)) {
+      o['join.' + k] = served * (1 - directShare) * Sim.stat(CONTENT.stocks[k].join) * 60;
+      o['churn.' + k] = Sim.stat(CONTENT.stocks[k].churn);
+    }
+    o.filter = Math.min(SECURITY_FILTER_MAX, Sim.stat('security.filter'));
+    o.threat = Sim.stat('events.threatSeverity');
+    o.respond = Sim.stat('staff.respondDelay');
+    o.grace = Sim.stat('crash.grace');
+    o.offline = Sim.offlineCap();
+    const od = Sim.hostingOf('ondemand');
+    if (od) { o.odRun = Sim.odRunning(od); o.odSpin = Sim.odSpinUp(od); }
+    o.signups = served * (1 - directShare) * Sim.stat('newsletter.signupRate') * 60;
     o.decay = Sim.stat('health.decay');
     for (const a of TAPS) {
       o['cd.' + a.id] = Sim.cooldownOf(a);
@@ -81,6 +93,7 @@ const Effects = {
       else if (r !== 'storage' && room && changed('room.' + r)) lines.push(`${fmtDelta(delta('room.' + r))} visitors/s ${res(r)} room`);
       else if (r === 'storage' && changed('room.storage')) lines.push(`${fmtDelta(delta('room.storage'))} GB free`);
       if (after['room.' + r] > before['room.' + r] * (1 + 1e-9)) fixes.add(r);
+      if (CONTENT.resources[r].fleet && after['cap.' + r] > before['cap.' + r] * (1 + 1e-9)) fixes.add(r); // more power
     }
     if (changed('visitors')) lines.push(`${fmtDelta(delta('visitors'))} visitors/s`);
     if (changed('income')) lines.push(`${fmtDelta(delta('income'), fmtMoney)}/s`);
@@ -106,6 +119,20 @@ const Effects = {
     }
     for (const c of STAFF_CATS) if (changed('staff.' + c) && after['staff.' + c] > 0) lines.push(`A free ${c} upgrade level every ${fmtDuration(1 / after['staff.' + c])}`);
     if (changed('churn') && before.churn > 0) lines.push(`${fmtDelta(Math.round((after.churn / before.churn - 1) * 100))}% customers lost in long outages`);
+    // Eras 5-9: stocks, security, incidents, cloud tooling
+    const pctLine = (k, what) => { if (k in after && changed(k) && before[k] > 0) lines.push(`${fmtDelta(Math.round((after[k] / before[k] - 1) * 100))}% ${what}`); };
+    for (const k of STOCKS) {
+      const name = CONTENT.stocks[k].name;
+      if (('join.' + k) in after && changed('join.' + k)) lines.push(`${fmtDelta(delta('join.' + k))} ${name}/min`);
+      pctLine('churn.' + k, `${name.replace(/s$/, '')} churn`);
+    }
+    if (changed('filter')) lines.push(`Blocks ${Math.round(after.filter * 100)}% of attack traffic (was ${Math.round(before.filter * 100)}%)`);
+    pctLine('threat', 'damage from attacks and incidents');
+    pctLine('respond', 'on-call answer time');
+    if (changed('grace')) lines.push(`${fmtDelta(Math.round(delta('grace') / 60))} min grace before customers leave`);
+    if (changed('offline')) lines.push(`${fmtDelta(Math.round(delta('offline') / 3600))}h offline time`);
+    pctLine('odRun', 'on-demand cost');
+    pctLine('odSpin', 'on-demand start time');
     for (const k in CONTENT.stats) if (('flag.' + k) in after && changed('flag.' + k) && after['flag.' + k] > 0) lines.push(CONTENT.stats[k].desc.replace(/^1 = /, ''));
     return { lines, fixes, upkeep: upkeep1 - upkeep0 };
   },
@@ -284,8 +311,10 @@ const UI = {
       } else if (m.billing === 'flat') {
         const units = f.units[m.id], online = Sim.online(m.id), fixing = Sim.repairing(m.id);
         const orders = f.orders.filter(o => o.model === m.id);
-        c.spec.textContent = `${spec(m.capacity)} · ${fmtMoney(m.running)}/s each`;
+        c.spec.textContent = `${spec(m.capacity)} · ${fmtMoney(m.running)}/s each` + (m.power ? ` · ${fmtNum(m.power)} MW each` : '');
         const parts = [`${online} online`];
+        if (m.power && online && Sim.powerShare() < 0.999) { parts.push(`power for ${Math.round(Sim.powerShare() * 100)}%`); warn = true; }
+        if (m.upStat && Sim.upOf(m) < 1) { parts.push(`provider outage: ${Math.round(Sim.upOf(m) * 100)}% up`); warn = true; }
         if (orders.length) parts.push(`${orders.length} arriving, next in ${fmtDuration(Math.min(...orders.map(o => o.remaining)) + 0.999)}`);
         if (fixing) { parts.push(`${fixing} in repair`); warn = true; }
         if (units) parts.push(`${fmtMoney(units * m.running)}/s`);
@@ -300,12 +329,13 @@ const UI = {
         }
       } else if (m.billing === 'ondemand') {
         const booting = f.odBooting.length;
-        c.spec.textContent = `${spec(m.capacity)} per instance · ${fmtMoney(m.running)}/s each while running`;
+        c.spec.textContent = `${spec(m.capacity)} per instance · ${fmtMoney(Sim.odRunning(m))}/s each while running · starts in ${fmtDuration(Math.ceil(Sim.odSpinUp(m)))}`;
         const unmet = Sim.hostingUnmet(m);
         status = f.odCap ? `${f.odActive} running${booting ? `, ${booting} starting` : ''} · ${fmtMoney(bill?.ondemand || 0)}/s`
           : unmet ? `Needs a ${Sim.def(unmet.upgrade)?.name.toLowerCase() || unmet.metric || unmet.stat} first` : 'Off: raise the cap to autoscale';
         warn = f.odCap > 0 && f.odActive + booting >= f.odCap && (L.load || 0) > Sim.stat('latency.slowAt');
         if (warn) status += ' · at the cap';
+        if (f.odCap && Sim.upOf(m) < 1) { status += ` · provider outage: ${Math.round(Sim.upOf(m) * 100)}% up`; warn = true; }
         c.cap.textContent = `Cap ${f.odCap}`;
         c.down.disabled = f.odCap <= 0;
         c.up.disabled = m.era > state.era || !!unmet;
@@ -408,7 +438,12 @@ const UI = {
     this.el.uptime.textContent = fmtPct(state.uptime);
     this.el.uptime.className = 'stat-value ' + (state.uptime >= 0.999 ? 'good' : state.uptime >= 0.99 ? 'warn' : 'bad');
     const debt = state.techDebt >= 0.01 ? ` · tech debt +${Math.round(state.techDebt * 100)}% req` : '';
-    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${fmtNum(state.posts)} ${Sim.niche().post}s · rep ${Math.round(state.reputation * 100)}%${debt}`;
+    // Later eras: the customers who stay (sellers, customers, merchants) and MRR, and any attack traffic
+    const stocks = STOCKS.filter(k => Sim.stockActive(k)).map(k => `${fmtNum(Math.floor(state.stocks[k]))} ${CONTENT.stocks[k].name}`);
+    const mrr = Sim.streams().some(m => m.stock) ? ` · MRR ${fmtMoney(Sim.mrr())}` : '';
+    const junk = L.junk > 0.05 ? ` · ⚠ ${fmtNum(L.junk)}/s attack traffic` : '';
+    const who = stocks.length ? stocks.join(' · ') : `${fmtNum(Math.floor(state.subscribers))} subs · ${fmtNum(state.posts)} ${Sim.niche().post}s`;
+    this.el.subs.textContent = `${who}${mrr} · rep ${Math.round(state.reputation * 100)}%${debt}${junk}`;
     this.renderOutage();
 
     // Status: Healthy / Slow / Down (designdoc Module 7)
@@ -434,17 +469,20 @@ const UI = {
       c.className = 'chip' + (r === L.bottleneck ? ' top ' + loadCls(v) : '');
     }
     let detail;
-    const checkout = CONTENT.resources[L.bottleneck]?.checkout;
+    const res = CONTENT.resources[L.bottleneck], checkout = !!res?.caps;
     if (L.bottleneck === 'storage') detail = `${Sim.storageUsed().toFixed(2)} / ${fmtNum(Sim.stat('capacity.storage'))} GB`;
     else if (checkout) {
-      const tried = L.orders + L.ordersFailed;
-      detail = `${fmtNum(tried)} / ${fmtNum(L.topLoad > 0 ? tried / L.topLoad : Infinity)} orders/s`;
-      if (L.ordersFailed > 0.005) detail += ` · ${fmtNum(L.ordersFailed)}/s failing`;
+      // Orders (checkout writes) or bookings (the queue): how many try, how many the resource can take, how many fail
+      const c = L.capped?.[L.bottleneck] || { tried: 0, failed: 0 }, what = CONTENT.revenueModels[res.caps].counts || 'conversions';
+      detail = `${fmtNum(c.tried)} / ${fmtNum(L.topLoad > 0 ? c.tried / L.topLoad : Infinity)} ${what}/s`;
+      if (c.failed > 0.005) detail += ` · ${fmtNum(c.failed)}/s failing`;
+    } else if (res?.fleet) {
+      detail = `${fmtNum(Sim.powerDraw())} / ${fmtNum(Sim.stat('capacity.' + L.bottleneck))} ${CONTENT.stats['capacity.' + L.bottleneck].unit}`;
     } else {
       const lv = L.loads[L.bottleneck];
       detail = `${fmtNum(L.visitors)} / ${fmtNum(lv > 0 ? L.visitors / lv : Infinity)} visitors/s`;
     }
-    if (!checkout && L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
+    if (!checkout && !res?.fleet && L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
     this.el['load-text'].textContent = L.down || !isFinite(L.topLoad) ? 'offline' : `${Math.round(loadPct)}%  (${detail})`;
     this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
     this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
@@ -509,7 +547,7 @@ const UI = {
     if (left > 0) text += `Income paused, reputation draining. Customers leave in ${fmtDuration(Math.ceil(left))}.`;
     else {
       const maxLoss = Sim.stat('crash.maxLoss'), lostPct = Math.round((1 - o.kept) * 100);
-      text += `Customers leaving: ${lostPct}% gone` + (o.lostSubs >= 1 ? ` (${fmtNum(Math.floor(o.lostSubs))} subscribers)` : '')
+      text += `Customers leaving: ${lostPct}% gone` + (Sim.lostText(o) ? ` (${Sim.lostText(o)})` : '')
         + (o.kept <= 1 - maxLoss + 1e-9 ? `, the most one outage can take.` : `, up to ${Math.round(maxLoss * 100)}%.`);
     }
     if (box.textContent !== text) box.textContent = text;
@@ -640,6 +678,8 @@ const UI = {
       if (m.stat.startsWith('auto.')) {
         const a = Sim.action(m.stat.slice(5));
         parts.push(Sim.alwaysOn(a) ? `${Sim.tapName(a).toLowerCase()} always on` : `${Sim.tapName(a).toLowerCase()} ${fmtNum(Sim.autoRate(a) * 60)}/min`);
+      } else if (m.stat === 'staff.small' || m.stat === 'staff.big') {
+        parts.push(`on call for ${m.stat.slice(6)} incidents, answers in ${fmtDuration(Math.ceil(Sim.stat('staff.respondDelay')))}`);
       } else if (m.stat.startsWith('staff.levels.')) {
         const cat = m.stat.slice('staff.levels.'.length), t = Sim.staffTarget(cat);
         parts.push(t ? `${t.name} Lv ${Sim.lvl(t.id) + 1} in ${fmtDuration(Sim.staffEta(cat))}` : `no ${cat} upgrade to level`);
@@ -666,6 +706,8 @@ const UI = {
       if (d.tiers) {
         name = `${d.name}: ${n ? d.tiers[n - 1].name : (d.baseName || 'None')}`;
         desc = next ? `Next: ${next.name}` : 'Top tier';
+        // The preview shows numbers only: say what else the next tier does (e.g. less damage from data loss)
+        if (next && !Sim.maxed(d.id) && Effects.preview(d)?.lines.length) desc += `: ${next.desc}`;
       } else if (d.kind === 'oneoff') {
         name = d.name + (n ? ' ✓' : '');
         const owned = Sim.rivals(d).find(x => Sim.lvl(x.id) > 0);

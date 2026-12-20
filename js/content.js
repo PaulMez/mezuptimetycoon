@@ -50,7 +50,8 @@
              cat 'team'      hires (designdoc Module 4 Team table): levelled rows whose effects are staff
                              stats: 'auto.<tap id>' (taps per second) or 'staff.levels.<cat>' (free levels
                              per second of the cheapest levelled, untiered, ungrouped row of that cat that
-                             can be bought now; rows with noStaff: true are skipped, e.g. ones with a downside).
+                             can be bought now; rows with noStaff: true are skipped, e.g. ones with a downside),
+                           or 'staff.small' / 'staff.big' (on call: they answer events marked incident).
              upkeep ($/s) is charged every tick, but never more than the revenue that
              tick: net income never drops below the trickle (designdoc Module 2).
              validateContent() checks income.trickle beats the starting setup's upkeep.
@@ -67,15 +68,29 @@
              Leaving era n also costs launchCost(n) = launchBase * costStep^(n-1) (the money half
              of every gate; the condition list is the skill half).
 
-   revenueModels  id: { name, conversion, value, counts? } or { name, planned: 'task-NN' }.
-             revenue/s from a model = served/s x stat[conversion] x stat[value].
-             counts: a metric that tallies conversions (e.g. 'sales' for the era 2 gate).
-             checkout: true -> each conversion writes perOrder.writes to the database at checkout;
-                       the 'checkout' resources cap these conversions (failed checkouts earn nothing).
+   revenueModels  id: one of three kinds, or { name, planned: 'task-NN' }.
+             per visitor { name, conversion, value, counts? }: revenue/s = served/s x stat[conversion] x stat[value].
+                       counts: a metric that tallies conversions (e.g. 'sales' for the era 2 gate).
+                       A resource with caps: <this id> caps these conversions (failed checkouts earn nothing).
+             recurring { name, stock, value }: revenue/s = stocks[stock] x stat[value] (a month) / one game month.
+                       Subscriptions: the stock grows and churns (see stocks); paused while the site is down.
+             spare     { name, spare: 'compute', conversion, value }: selling your own cloud. revenue/s =
+                       spare fixed capacity (servers you run minus demand) x stat[conversion] (share that
+                       sells, at most 1) x stat[value] (price, as a share of what a unit earns your own site:
+                       the other streams' revenue / demand), so it keeps pace however big the site is.
 
-   resources id: { name, short? (chip label), era, checkout? }: what the throughput sim loads each tick. Each needs a stat
-             capacity.<id>. Demand per visitor: perVisitor.<id>; checkout resources: the checkout
-             conversions x perOrder.writes. Site resources throttle every visitor; checkout ones only orders.
+   resources id: { name, short? (chip label), era, caps?, per?, fleet? }: what the throughput sim loads each tick.
+             Each needs a stat capacity.<id>. Three kinds:
+               site     demand = visitors x perVisitor.<id>; over 100% visitors are dropped
+               caps     caps: a revenue model id, per: stat (units per conversion). demand = its conversions x per;
+                        over 100% the excess conversions fail (orders, bookings), everyone else is still served
+               fleet    fleet: true. demand = owned servers online x their hosting model's `power`; over 100%
+                        those servers only give the share of their capacity there is power for
+
+   stocks    id: { name, era, join, churn, traffic? }: customers who stay (designdoc Module 3 eras 5-8).
+             From its era: grows by fresh served/s (not direct visitors: they already know you) x stat[join], loses stat[churn] of itself a month, x (1 +
+             stocks.repChurn x (1 - reputation)) (a slow, flaky site churns faster). traffic: a stat of
+             direct visitors/s each one brings (two-sided marketplaces). Long outages lose them like subscribers.
 
    progression  costStep (era n content costs ~costStep^(n-1) x era 1's: the ~1,000x step),
              launchBase ($ to leave era 1), daySeconds (one game day: 'a day' and 'a month' metrics
@@ -107,6 +122,12 @@
                           endsEvent?, effects?, duration?: seconds | 'event', ops?: [{ op:'set', target, value }] }
                         effects last `duration` s, or until the event ends with 'event'.
                         endsEvent on a threshold event ends it only if the metric is back below gte.
+             threat:    true = an attack or incident: stat events.threatSeverity scales its effects and onHit
+             incident:  'small'|'big': staff with stat staff.<small|big> >= 1 tap its first usable response
+                        once it has run staff.respondDelay seconds (designdoc Module 4 Team: DevOps, SRE)
+             onHit:     [{ op:'scale', target, value }] once when it hits: target x value (severity applies,
+                        like effects). target: one of HIT_TARGETS (reputation, audience or a stock)
+             passWhen:  conditions checked when it hits: all hold -> onPass ops run, else onFail (audits)
              CONDITION may also be { upgrade, gte } (levels owned).
 
    decay     (designdoc Module 5 'Decay') lives in stats: growth.organic (the search audience grows
@@ -130,8 +151,11 @@
                                    failure eligibility; each server online fails on average every mtbf seconds and
                                    is offline for repair seconds; event: an external event fired by each failure
                requires    conditions to turn it on (on-demand needs a load balancer)
+               upStat      a stat multiplying its capacity: a provider outage (AWZ us-yeast-1) sets it to 0
+               power       (flat) MW each server draws: the 'fleet' resource power (own data centres)
                billing 'ondemand'  instances start themselves to hold targetLoad, up to the cap the player sets.
-                                   running ($/s per instance while it runs), spinUp (s), capacity per instance
+                                   running ($/s per instance while it runs, x stat ondemand.costMult), spinUp (s,
+                                   x stat ondemand.spinUpMult: containers, Kubernetes), capacity per instance
                billing 'serverless' takes whatever load is left above targetLoad, no limit. perRequest ($),
                                    coldBounce (share of its visitors who leave on a cold start), coldLatency (ms)
              Hosting bills count with upkeep: never more than the revenue that tick (net >= trickle).
@@ -228,6 +252,46 @@ const CONTENT = {
     // Events
     'events.warningMult': { base: 1,    unit: 'x',          desc: 'Multiplier on event warning time (monitoring)' },
     'site.secure':        { base: 1,    unit: 'x',          desc: '0 while the SSL certificate is expired (events)' },
+
+    /* ---------- Eras 5-9 (designdoc Modules 3-5) ---------- */
+    // Era 5: a booking marketplace. Buyers book (commission), sellers list (a stock that brings its own visitors)
+    'bookings.conversion':{ base: 0.05, unit: 'share',      desc: 'Era 5: share of served visitors who book' },
+    'bookings.commission':{ base: 3000, unit: '$',          desc: 'Era 5: your commission per booking' },
+    'perBooking.jobs':    { base: 6,    unit: 'jobs',       desc: 'Background jobs each booking queues (emails, SMS, payment, calendar, search index)' },
+    'capacity.queue':     { base: 2000, unit: 'jobs/s',     desc: 'Jobs the API and queue can get through (cron jobs on the web server to start)' },
+    'sellers.signup':     { base: 3e-5, unit: 'share',      desc: 'Era 5: share of served visitors who sign up as sellers' },
+    'sellers.churn':      { base: 1,    unit: '/month',     desc: 'Era 5: share of sellers who leave each month' },
+    'traffic.perSeller':  { base: 2,    unit: 'visitors/s', desc: 'Visitors each seller brings with their listings (two-sided traffic)' },
+    // Era 6: SaaS subscriptions (MRR, minus churn)
+    'saas.signup':        { base: 0.02, unit: 'share',      desc: 'Era 6: share of served visitors who end a trial as paying customers' },
+    'saas.price':         { base: 5e4,  unit: '$',          desc: 'Era 6: subscription price per customer a month' },
+    'saas.churn':         { base: 0.04, unit: '/month',     desc: 'Era 6: share of customers who cancel each month' },
+    // Era 8: a platform hosting other people's stores
+    'merchants.signup':   { base: 2e-3, unit: 'share',      desc: 'Era 8: share of served visitors who open a store on your platform' },
+    'merchants.fee':      { base: 1e6,  unit: '$',          desc: 'Era 8: platform fees and your cut of sales per merchant a month' },
+    'merchants.churn':    { base: 0.03, unit: '/month',     desc: 'Era 8: share of merchants who leave each month' },
+    'traffic.perMerchant':{ base: 0.002, unit: 'visitors/s', desc: 'Shoppers each merchant brings (traffic you don\'t control)' },
+    'perVisitor.replication':{ base: 0, unit: 'syncs',      desc: 'Cross-region syncs each visitor causes (each region adds some)' },
+    'capacity.replication':{ base: 1e9, unit: 'syncs/s',    desc: 'Cross-region syncs the data layer can keep consistent' },
+    // Era 9: selling your own cloud, power for your own data centres, the IPO
+    'cloud.price':        { base: 0.3,  unit: 'x',          desc: 'Era 9: what rivals pay for a spare req/s, as a share of what one earns your own site' },
+    'cloud.sold':         { base: 0.5,  unit: 'share',      desc: 'Era 9: share of your spare capacity that rivals rent' },
+    'capacity.power':     { base: 150,  unit: 'MW',         desc: 'Power your own data centres can draw' },
+    'valuation.multiple': { base: 10,   unit: 'x',          desc: 'Valuation = yearly revenue x this (IPO)' },
+    // Stocks: a slow, flaky site churns faster
+    'stocks.repChurn':    { base: 2,    unit: 'x',          desc: 'Extra churn at 0 reputation (x1 at full reputation)' },
+    // Attacks (designdoc Module 5): junk traffic loads every resource and earns nothing
+    'traffic.junk':       { base: 0,    unit: 'x',          desc: 'Bot and attack traffic, per real visitor (events)' },
+    'security.filter':    { base: 0,    unit: 'share',      desc: 'Share of bot and attack traffic blocked before it reaches you' },
+    'events.threatSeverity':{ base: 1,  unit: 'x',          desc: 'Multiplier on the damage attacks and incidents do' },
+    'awz.up':             { base: 1,    unit: 'x',          desc: '0 while AWZ is down (us-yeast-1 outage): AWZ capacity' },
+    // Cloud tooling: containers and Kubernetes make autoscaling quicker and cheaper
+    'ondemand.spinUpMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on how long an on-demand instance takes to start' },
+    'ondemand.costMult':  { base: 1,    unit: 'x',          desc: 'Multiplier on what an on-demand instance costs while it runs' },
+    // On-call staff (the Team tab): they answer incidents for you
+    'staff.small':        { base: 0,    unit: 'flag',       desc: '1 = small incidents (bad deploys, bot floods, dead servers) are answered for you' },
+    'staff.big':          { base: 0,    unit: 'flag',       desc: '1 = big incidents (DDoS, outages, breaches) are answered for you' },
+    'staff.respondDelay': { base: 30,   unit: 's',          desc: 'How long on-call staff take to answer an incident' },
   },
 
   upgrades: [
@@ -437,6 +501,216 @@ const CONTENT = {
         { stat: 'traffic.referralMult', op: 'pct', value: 0.5 }, { stat: 'revenue.mult', op: 'pct', value: -0.03 }] },
     { id: 'monitoring', kind: 'levelled', era: 4, cat: 'reliability', name: 'Monitoring and alerts', desc: '+20% warning before waves',
       baseCost: 6e7, growth: 1.5, maxLevel: 5, upkeep: 100, effects: [{ stat: 'events.warningMult', op: 'pct', value: 0.2 }] },
+
+    /* ---------- Era 5: Marketplace (API and queue throughput; costs ~1,000x era 4) ----------
+       Bookings queue background jobs: past the queue's capacity bookings fail (like checkout writes).
+       Sellers are a stock that brings its own visitors. Upkeep runs ~1e-5 of the price per second. */
+    { id: 'outreach', kind: 'tap', era: 5, cat: 'growth', name: 'Seller outreach', desc: '60s: +100% seller signups',
+      cooldown: 90, onTap: [{ op: 'mod', duration: 60, effects: [{ stat: 'sellers.signup', op: 'pct', value: 1 }] }] },
+    { id: 'pr', kind: 'tap', era: 5, cat: 'growth', name: 'PR campaign', desc: 'Press and influencers: a big burst for 60s',
+      cooldown: 300, onTap: [{ op: 'burst', channel: 'referral', duration: 60, min: 1000, perOrganic: 4 }] },
+    { id: 'apigateway', kind: 'levelled', era: 5, cat: 'network', name: 'API gateway', baseName: 'None (the app calls the servers)',
+      tiers: [
+        { name: 'API gateway', era: 5, cost: 3e10, upkeep: 3e5, desc: '+100% queue throughput, blocks 10% of bot traffic',
+          effects: [{ stat: 'capacity.queue', op: 'pct', value: 1 }, { stat: 'security.filter', op: 'add', value: 0.1 }] },
+        { name: 'API gateway with auth and rate limits', era: 6, cost: 3e13, upkeep: 3e8, desc: '+300% queue throughput, blocks 20% of bot traffic',
+          effects: [{ stat: 'capacity.queue', op: 'pct', value: 3 }, { stat: 'security.filter', op: 'add', value: 0.2 }] },
+      ] },
+    { id: 'mq', kind: 'oneoff', era: 5, cat: 'compute', name: 'Message queue (AWZ Simple Queue)',
+      desc: 'Slow work moves off the request path: +50M jobs/s, -10% requests per visitor',
+      cost: 2e10, upkeep: 2e5, effects: [{ stat: 'capacity.queue', op: 'add', value: 5e7 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.1 }] },
+    { id: 'workers', kind: 'levelled', era: 5, cat: 'compute', name: 'Background workers', desc: '+20M jobs/s',
+      requires: [{ upgrade: 'mq', gte: 1 }],
+      baseCost: 1e10, growth: 1.12, upkeep: 1e5, effects: [{ stat: 'capacity.queue', op: 'add', value: 2e7 }] },
+    { id: 'async', kind: 'levelled', era: 5, cat: 'code', name: 'Multi-threading and async workers',
+      desc: '+30% compute on every server, +20% queue throughput',
+      baseCost: 5e10, growth: 1.5, maxLevel: 10, upkeep: 0, effects: [
+        { stat: 'servers.computeMult', op: 'pct', value: 0.3 }, { stat: 'capacity.queue', op: 'pct', value: 0.2 }] },
+    { id: 'replicas', kind: 'levelled', era: 5, cat: 'data', name: 'Read replicas', desc: '+20M queries/s',
+      baseCost: 2e10, growth: 1.15, upkeep: 2e5, effects: [{ stat: 'capacity.database', op: 'add', value: 2e7 }] },
+    { id: 'objectstorage', kind: 'oneoff', era: 5, cat: 'data', name: 'Object storage (AWZ Bucket)',
+      desc: 'Uploads and logs go to cheap storage: +1M GB, and logs no longer fill your disk',
+      cost: 4e10, upkeep: 1e5, effects: [{ stat: 'capacity.storage', op: 'add', value: 1e6 }, { stat: 'storage.perVisitor', op: 'mult', value: 0 }] },
+    { id: 'mangodb', kind: 'oneoff', era: 5, cat: 'data', name: 'MangoDB document store',
+      desc: 'Scales easily: +5M queries/s, +500 writes/s, but the odd data bug',
+      cost: 6e10, upkeep: 4e5, effects: [{ stat: 'capacity.database', op: 'add', value: 5e6 }, { stat: 'capacity.writes', op: 'add', value: 500 }] },
+    { id: 'backups', kind: 'levelled', era: 5, cat: 'reliability', name: 'Backups', baseName: 'None',
+      tiers: [
+        { name: 'Nightly backups (BackBlaise)', era: 5, cost: 1e10, upkeep: 5e4, desc: '-25% damage from data loss', effects: [] },
+        { name: 'Point-in-time recovery', era: 6, cost: 1e13, upkeep: 5e7, desc: '-50% damage from data loss', effects: [] },
+        { name: 'Cross-region backups', era: 8, cost: 1e19, upkeep: 5e13, desc: '-75% damage from data loss, +5 min grace',
+          effects: [{ stat: 'crash.grace', op: 'add', value: 300 }] },
+      ] },
+    { id: 'twillow', kind: 'oneoff', era: 5, cat: 'growth', name: 'Twillow SMS and push',
+      desc: 'Reminders and alerts: -25% seller churn, +10% bookings, +10% jobs per booking',
+      cost: 3e10, upkeep: 3e5, effects: [
+        { stat: 'sellers.churn', op: 'pct', value: -0.25 }, { stat: 'bookings.conversion', op: 'pct', value: 0.1 },
+        { stat: 'perBooking.jobs', op: 'pct', value: 0.1 }] },
+    { id: 'mobileapp', kind: 'oneoff', era: 5, cat: 'growth', name: 'Mobile app',
+      desc: '+30% referral visitors, +20% bookings, but +20% jobs per booking',
+      cost: 5e10, upkeep: 5e5, effects: [
+        { stat: 'traffic.referralMult', op: 'pct', value: 0.3 }, { stat: 'bookings.conversion', op: 'pct', value: 0.2 },
+        { stat: 'perBooking.jobs', op: 'pct', value: 0.2 }] },
+    { id: 'commissionrate', kind: 'levelled', era: 5, cat: 'growth', name: 'Booking fee tuning', desc: '+10% commission',
+      baseCost: 2e10, growth: 1.2, upkeep: 0, effects: [{ stat: 'bookings.commission', op: 'pct', value: 0.1 }] },
+    { id: 'instantbook', kind: 'levelled', era: 5, cat: 'growth', name: 'Instant booking', desc: '+10% bookings',
+      baseCost: 3e10, growth: 1.3, maxLevel: 10, upkeep: 1e5, effects: [{ stat: 'bookings.conversion', op: 'pct', value: 0.1 }] },
+    { id: 'sellertools', kind: 'levelled', era: 5, cat: 'growth', name: 'Seller tools', desc: '+15% seller signups',
+      baseCost: 2.5e10, growth: 1.3, maxLevel: 10, upkeep: 1e5, effects: [{ stat: 'sellers.signup', op: 'pct', value: 0.15 }] },
+    { id: 'datadoggo', kind: 'levelled', era: 5, cat: 'reliability', name: 'DataDoggo dashboards',
+      desc: '+15% warning before waves, -5% incident damage', baseCost: 2e10, growth: 1.6, maxLevel: 5, upkeep: 2e5, effects: [
+        { stat: 'events.warningMult', op: 'pct', value: 0.15 }, { stat: 'events.threatSeverity', op: 'pct', value: -0.05 }] },
+    { id: 'ratelimit', kind: 'levelled', era: 5, cat: 'reliability', name: 'Rate limiting and bot detection',
+      desc: 'Blocks 12% of bot and attack traffic', baseCost: 1.5e10, growth: 1.5, maxLevel: 5, upkeep: 1e5,
+      effects: [{ stat: 'security.filter', op: 'add', value: 0.12 }] },
+    { id: 'autotests', kind: 'levelled', era: 5, cat: 'code', name: 'Automated tests (GitHut)', desc: '-8% bad deploy damage',
+      baseCost: 1e10, growth: 1.3, maxLevel: 10, upkeep: 0, effects: [] },
+    { id: 'devops', kind: 'levelled', era: 5, cat: 'team', name: 'DevOps engineer',
+      desc: 'Answers small incidents (bad deploys, bot floods, dead servers); each level answers 15% sooner',
+      baseCost: 3e10, growth: 1.4, maxLevel: 5, upkeep: 5e5, effects: [
+        { stat: 'staff.small', op: 'add', value: 1 }, { stat: 'staff.respondDelay', op: 'pct', value: -0.15 }] },
+
+    /* ---------- Era 6: SaaS Startup (reliability: downtime causes churn; costs ~1,000x era 5) ---------- */
+    { id: 'demo', kind: 'tap', era: 6, cat: 'growth', name: 'Run a product demo', desc: '60s: +60% trial signups',
+      cooldown: 90, onTap: [{ op: 'mod', duration: 60, effects: [{ stat: 'saas.signup', op: 'pct', value: 0.6 }] }] },
+    { id: 'plans', kind: 'slider', era: 6, cat: 'growth', name: 'Plans', desc: 'Tap to change your subscription price',
+      min: -1, max: 2, step: 1, start: 0, costPerSec: 0,
+      labels: ['Freemium', 'Starter', 'Pro', 'Enterprise'],
+      show: [{ stat: 'saas.price', label: 'a month' }, { stat: 'saas.signup', label: 'sign up' }],
+      effects: [{ stat: 'saas.price', op: 'pct', value: 0.3 }, { stat: 'saas.signup', op: 'pct', value: -0.18 }] },
+    { id: 'login', kind: 'oneoff', era: 6, cat: 'code', name: 'Login and multi-tenancy',
+      desc: 'Teams, single sign-on: +50% trial signups, +10% queries per visitor',
+      cost: 2e13, upkeep: 2e8, effects: [{ stat: 'saas.signup', op: 'pct', value: 0.5 }, { stat: 'perVisitor.database', op: 'pct', value: 0.1 }] },
+    { id: 'microservices', kind: 'levelled', era: 6, cat: 'code', name: 'Split into microservices',
+      desc: 'Each service scales on its own and failures stay contained: +10% server compute, -4% incident damage, +5% jobs per booking',
+      baseCost: 3e13, growth: 1.35, maxLevel: 8, upkeep: 1e8, effects: [
+        { stat: 'servers.computeMult', op: 'pct', value: 0.1 }, { stat: 'events.threatSeverity', op: 'pct', value: -0.04 },
+        { stat: 'perBooking.jobs', op: 'pct', value: 0.05 }] },
+    { id: 'containers', kind: 'oneoff', era: 6, cat: 'compute', name: 'Containers',
+      desc: 'More servers per machine and faster deploys: +25% server compute, on-demand starts 2x faster',
+      cost: 2e13, upkeep: 1e8, effects: [{ stat: 'servers.computeMult', op: 'pct', value: 0.25 }, { stat: 'ondemand.spinUpMult', op: 'mult', value: 0.5 }] },
+    { id: 'cicd', kind: 'levelled', era: 6, cat: 'code', name: 'CI/CD pipeline',
+      desc: 'Features ship faster (+5% trial signups) and roll back sooner (-15% bad deploy time)',
+      requires: [{ upgrade: 'autotests', gte: 1 }],
+      baseCost: 4e13, growth: 1.5, maxLevel: 5, upkeep: 1e8, effects: [{ stat: 'saas.signup', op: 'pct', value: 0.05 }] },
+    { id: 'features', kind: 'levelled', era: 6, cat: 'growth', name: 'Feature development', desc: '+8% trial signups, -4% churn',
+      baseCost: 2e13, growth: 1.18, upkeep: 5e7, effects: [{ stat: 'saas.signup', op: 'pct', value: 0.08 }, { stat: 'saas.churn', op: 'mult', value: 0.96 }] },
+    { id: 'statuspage', kind: 'oneoff', era: 6, cat: 'reliability', name: 'Status page',
+      desc: 'Honest updates: -40% reputation loss in outages, +10 min grace',
+      cost: 1.5e13, upkeep: 5e7, effects: [{ stat: 'reputation.lossRate', op: 'pct', value: -0.4 }, { stat: 'crash.grace', op: 'add', value: 600 }] },
+    { id: 'beeperduty', kind: 'oneoff', era: 6, cat: 'reliability', name: 'BeeperDuty on-call alerts',
+      desc: 'Woken up in time: +15 min grace, on-call staff answer 30% sooner',
+      cost: 3e13, upkeep: 2e8, effects: [{ stat: 'crash.grace', op: 'add', value: 900 }, { stat: 'staff.respondDelay', op: 'pct', value: -0.3 }] },
+    { id: 'sla', kind: 'oneoff', era: 6, cat: 'growth', name: 'Uptime SLA',
+      desc: '+25% subscription price, but service credits whenever uptime drops under 99.9%',
+      cost: 5e13, upkeep: 0, effects: [{ stat: 'saas.price', op: 'pct', value: 0.25 }] },
+    { id: 'ddosprotect', kind: 'levelled', era: 6, cat: 'reliability', name: 'DDoS protection', baseName: 'None',
+      tiers: [
+        { name: 'Cloudflair Pro', era: 6, cost: 3e13, upkeep: 3e8, desc: 'Blocks 30% of attack traffic',
+          effects: [{ stat: 'security.filter', op: 'add', value: 0.3 }] },
+        { name: 'Web application firewall', era: 7, cost: 3e16, upkeep: 3e11, desc: 'Blocks 60% of attack traffic',
+          effects: [{ stat: 'security.filter', op: 'add', value: 0.6 }] },
+        { name: 'Global scrubbing network', era: 8, cost: 3e19, upkeep: 3e14, desc: 'Blocks 85% of attack traffic',
+          effects: [{ stat: 'security.filter', op: 'add', value: 0.85 }] },
+      ] },
+    { id: 'securitytier', kind: 'levelled', era: 6, cat: 'reliability', name: 'Security', baseName: 'Passwords on sticky notes',
+      tiers: [
+        { name: '2FA and a secrets vault', era: 6, cost: 2e13, upkeep: 2e8, desc: '-30% breach damage, +5% subscription price (trust)',
+          effects: [{ stat: 'saas.price', op: 'pct', value: 0.05 }] },
+        { name: 'Security team', era: 7, cost: 2e16, upkeep: 2e11, desc: '-60% breach damage, +10% subscription price',
+          effects: [{ stat: 'saas.price', op: 'pct', value: 0.1 }] },
+        { name: 'SOC 2 compliance', era: 8, cost: 2e19, upkeep: 2e14, desc: '-90% breach damage, +20% subscription price, passes audits',
+          effects: [{ stat: 'saas.price', op: 'pct', value: 0.2 }] },
+      ] },
+    // Cloud vendors (designdoc Module 4b): one at a time, on top of AWZ
+    { id: 'azzure', kind: 'oneoff', era: 6, cat: 'compute', group: 'cloudvendor', name: 'Azzure enterprise cloud',
+      desc: 'Enterprise buyers trust it: +20% subscription price, but on-demand starts 50% slower',
+      cost: 4e13, upkeep: 2e8, effects: [{ stat: 'saas.price', op: 'pct', value: 0.2 }, { stat: 'ondemand.spinUpMult', op: 'pct', value: 0.5 }] },
+    { id: 'gogglecloud', kind: 'oneoff', era: 6, cat: 'compute', group: 'cloudvendor', name: 'Goggle Cloud',
+      desc: 'Cheaper Kubernetes: -30% on-demand cost, but it sometimes shuts down a service you use',
+      cost: 4e13, upkeep: 2e8, effects: [{ stat: 'ondemand.costMult', op: 'pct', value: -0.3 }] },
+
+    /* ---------- Era 7: Scale-up (attacks and incidents; costs ~1,000x era 6) ---------- */
+    { id: 'drill', kind: 'tap', era: 7, cat: 'reliability', name: 'Run an incident drill', desc: '2 min: -25% incident damage',
+      cooldown: 300, onTap: [{ op: 'mod', duration: 120, effects: [{ stat: 'events.threatSeverity', op: 'pct', value: -0.25 }] }] },
+    { id: 'kubernetes', kind: 'oneoff', era: 7, cat: 'compute', name: 'Kubernetes cluster',
+      desc: 'Autoscaling that follows demand: on-demand starts 5x faster and costs 20% less, +4h offline time',
+      requires: [{ upgrade: 'loadbalancer', gte: 1 }],
+      cost: 3e16, upkeep: 3e11, effects: [
+        { stat: 'ondemand.spinUpMult', op: 'mult', value: 0.2 }, { stat: 'ondemand.costMult', op: 'pct', value: -0.2 },
+        { stat: 'offline.cap', op: 'add', value: 4 * 3600 }] },
+    { id: 'k8snodes', kind: 'levelled', era: 7, cat: 'compute', name: 'Kubernetes nodes', desc: '+8% server compute, -3% on-demand cost',
+      requires: [{ upgrade: 'kubernetes', gte: 1 }],
+      baseCost: 1e16, growth: 1.15, upkeep: 1e11, effects: [
+        { stat: 'servers.computeMult', op: 'pct', value: 0.08 }, { stat: 'ondemand.costMult', op: 'mult', value: 0.97 }] },
+    { id: 'multiaz', kind: 'levelled', era: 7, cat: 'reliability', name: 'Availability zones',
+      desc: 'Another zone: each one halves what a data-centre outage does', baseCost: 4e16, growth: 3, maxLevel: 2, upkeep: 4e11, effects: [] },
+    { id: 'sharding', kind: 'levelled', era: 7, cat: 'data', name: 'Database sharding', desc: 'A new shard: +100% writes/s, +50% queries/s',
+      baseCost: 2e16, growth: 1.4, upkeep: 2e11, effects: [{ stat: 'capacity.writes', op: 'pct', value: 1 }, { stat: 'capacity.database', op: 'pct', value: 0.5 }] },
+    { id: 'salesteam', kind: 'levelled', era: 7, cat: 'growth', name: 'Sales team',
+      desc: 'Enterprise deals: +12% subscription price. Enterprises want 99% uptime first',
+      requires: [{ metric: 'uptime', gte: 0.99 }],
+      baseCost: 2e16, growth: 1.25, upkeep: 2e11, effects: [{ stat: 'saas.price', op: 'pct', value: 0.12 }] },
+    { id: 'sre', kind: 'levelled', era: 7, cat: 'team', name: 'SRE on-call',
+      desc: 'Answers big incidents (DDoS, outages, breaches); each level adds 4h of offline time and answers 10% sooner',
+      baseCost: 3e16, growth: 1.5, maxLevel: 5, upkeep: 5e11, effects: [
+        { stat: 'staff.big', op: 'add', value: 1 }, { stat: 'offline.cap', op: 'add', value: 4 * 3600 },
+        { stat: 'staff.respondDelay', op: 'pct', value: -0.1 }] },
+
+    /* ---------- Era 8: Platform (data consistency across regions; costs ~1,000x era 7) ---------- */
+    { id: 'pitch', kind: 'tap', era: 8, cat: 'growth', name: 'Pitch merchants', desc: '60s: +100% merchant signups',
+      cooldown: 120, onTap: [{ op: 'mod', duration: 60, effects: [{ stat: 'merchants.signup', op: 'pct', value: 1 }] }] },
+    { id: 'regions', kind: 'levelled', era: 8, cat: 'network', name: 'Multi-region',
+      desc: 'A copy of the stack in a new region: +25% search and referral visitors, +15% server compute, but +0.2 cross-region syncs per visitor',
+      baseCost: 3e19, growth: 1.6, maxLevel: 8, upkeep: 3e14, effects: [
+        { stat: 'traffic.organicMult', op: 'pct', value: 0.25 }, { stat: 'traffic.referralMult', op: 'pct', value: 0.25 },
+        { stat: 'servers.computeMult', op: 'pct', value: 0.15 }, { stat: 'perVisitor.replication', op: 'add', value: 0.2 }] },
+    { id: 'globaldb', kind: 'levelled', era: 8, cat: 'data', name: 'Global database', baseName: 'Async replication',
+      tiers: [
+        { name: 'Multi-primary database', era: 8, cost: 2e19, upkeep: 2e14, desc: '+50B syncs/s',
+          effects: [{ stat: 'capacity.replication', op: 'add', value: 5e10 }] },
+        { name: 'Planet-scale database', era: 9, cost: 2e22, upkeep: 2e17, desc: '+50T syncs/s',
+          effects: [{ stat: 'capacity.replication', op: 'add', value: 5e13 }] },
+      ] },
+    { id: 'syncnodes', kind: 'levelled', era: 8, cat: 'data', name: 'Sync capacity', desc: '+10B syncs/s',
+      baseCost: 1e19, growth: 1.12, upkeep: 1e14, effects: [{ stat: 'capacity.replication', op: 'add', value: 1e10 }] },
+    { id: 'crdt', kind: 'levelled', era: 8, cat: 'code', name: 'Conflict-free data types', desc: '-15% cross-region syncs per visitor',
+      baseCost: 3e19, growth: 1.4, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perVisitor.replication', op: 'mult', value: 0.85 }] },
+    { id: 'residency', kind: 'oneoff', era: 8, cat: 'reliability', name: 'Data residency',
+      desc: 'Data stays in each customer\'s country: +20% merchant signups', cost: 4e19, upkeep: 4e14,
+      effects: [{ stat: 'merchants.signup', op: 'pct', value: 0.2 }] },
+    { id: 'drplan', kind: 'levelled', era: 8, cat: 'reliability', name: 'Disaster recovery plan',
+      desc: 'A region outage becomes a short blip: -25% damage and -20% duration, +5 min grace',
+      baseCost: 3e19, growth: 2, maxLevel: 3, upkeep: 3e14, effects: [{ stat: 'crash.grace', op: 'add', value: 300 }] },
+    { id: 'multicloud', kind: 'oneoff', era: 8, cat: 'compute', name: 'Multi-cloud',
+      desc: 'Spread over two providers: an AWZ outage barely hurts, but +10% on-demand cost',
+      cost: 5e19, upkeep: 5e14, effects: [{ stat: 'ondemand.costMult', op: 'pct', value: 0.1 }] },
+    { id: 'appstore', kind: 'levelled', era: 8, cat: 'growth', name: 'App ecosystem',
+      desc: 'Apps for your merchants: +15% merchant fees (you take a cut), +5% merchant signups',
+      baseCost: 2e19, growth: 1.25, upkeep: 1e14, effects: [{ stat: 'merchants.fee', op: 'pct', value: 0.15 }, { stat: 'merchants.signup', op: 'pct', value: 0.05 }] },
+
+    /* ---------- Era 9: Hyperscale (power and build time; costs ~1,000x era 8) ---------- */
+    { id: 'cloudprice', kind: 'slider', era: 9, cat: 'growth', name: 'Cloud pricing', desc: 'Tap to change what rivals pay',
+      min: -1, max: 1, step: 1, start: 0, costPerSec: 0,
+      labels: ['Cheap', 'Market', 'Premium'],
+      show: [{ stat: 'cloud.price', label: 'of your $/req' }, { stat: 'cloud.sold', label: 'sold' }],
+      effects: [{ stat: 'cloud.price', op: 'pct', value: 0.3 }, { stat: 'cloud.sold', op: 'pct', value: -0.25 }] },
+    { id: 'edgecompute', kind: 'levelled', era: 9, cat: 'compute', name: 'Edge compute', desc: '-10% requests per visitor, faster pages',
+      baseCost: 2e22, growth: 1.3, upkeep: 2e17, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.9 }, { stat: 'latency.base', op: 'pct', value: -0.03 }] },
+    { id: 'anycast', kind: 'oneoff', era: 9, cat: 'network', name: 'Global anycast network',
+      desc: 'Traffic goes to the nearest region by itself: -40% latency, -30% cross-region syncs',
+      cost: 5e22, upkeep: 5e17, effects: [{ stat: 'latency.base', op: 'pct', value: -0.4 }, { stat: 'perVisitor.replication', op: 'pct', value: -0.3 }] },
+    { id: 'powergrid', kind: 'levelled', era: 9, cat: 'compute', name: 'Power contracts', desc: '+100 MW for your data centres',
+      baseCost: 1e22, growth: 1.15, upkeep: 1e17, effects: [{ stat: 'capacity.power', op: 'add', value: 100 }] },
+    { id: 'solarfarm', kind: 'levelled', era: 9, cat: 'compute', name: 'Solar farm', desc: '+80 MW, rides out heatwaves',
+      baseCost: 3e22, growth: 1.25, upkeep: 5e16, effects: [{ stat: 'capacity.power', op: 'add', value: 80 }] },
+    { id: 'chaos', kind: 'levelled', era: 9, cat: 'reliability', name: 'Chaos engineering',
+      desc: 'Break things on purpose: -10% damage from every attack and incident, for good',
+      baseCost: 3e22, growth: 1.8, maxLevel: 5, upkeep: 0, effects: [{ stat: 'events.threatSeverity', op: 'pct', value: -0.1 }] },
+    { id: 'cloudsales', kind: 'levelled', era: 9, cat: 'growth', name: 'Cloud sales team', desc: '+8% of your spare capacity sold',
+      baseCost: 2e22, growth: 1.3, maxLevel: 6, upkeep: 2e17, effects: [{ stat: 'cloud.sold', op: 'add', value: 0.08 }] },
+    { id: 'cloudcatalog', kind: 'levelled', era: 9, cat: 'growth', name: 'Cloud catalogue', desc: '+20% cloud prices (more services to sell)',
+      baseCost: 2e22, growth: 1.2, upkeep: 1e17, effects: [{ stat: 'cloud.price', op: 'pct', value: 0.2 }] },
   ],
 
   // Nine eras (designdoc Module 3). advanceWhen = the gate to leave this era (task-11).
@@ -471,23 +745,23 @@ const CONTENT = {
       revenueModel: 'mrr', bottleneck: 'incidents', targetTime: 14 * 86400,
       advanceWhen: [{ metric: 'uptime', gte: 0.999, for: 7 * 86400 }, { metric: 'mrr', gte: 500000 }] },
     { id: 8, name: 'Platform', business: 'Platform hosting other people\'s stores', earnsFrom: 'Platform fees + a cut of merchant sales',
-      revenueModel: 'platformFees', bottleneck: 'consistency', targetTime: 21 * 86400,
+      revenueModel: 'platformFees', bottleneck: 'replication', targetTime: 21 * 86400,
       advanceWhen: [{ metric: 'merchants', gte: 10000 }] },
     { id: 9, name: 'Hyperscale', business: 'Global infrastructure company', earnsFrom: 'All of the above + selling cloud services',
       revenueModel: 'cloud', bottleneck: 'power', targetTime: 35 * 86400,
-      advanceWhen: [{ metric: 'valuation', gte: 1e12 }] }, // IPO target: placeholder until prestige is designed
+      advanceWhen: [{ metric: 'valuation', gte: 1e30 }] }, // the IPO: the last era has no launch; prestige (task-20) reads it
   ],
 
-  // How each era's business earns (designdoc Module 3 'Earns from'). Eras 5-9 come with milestone M6.
+  // How each era's business earns (designdoc Module 3 'Earns from')
   revenueModels: {
     adViews:      { name: 'Ad views',        conversion: 'revenue.conversion',   value: 'revenue.value' },
     sales:        { name: 'E-book sales',    conversion: 'sales.conversion',     value: 'sales.price', counts: 'sales' },
     affiliate:    { name: 'Affiliate links', conversion: 'affiliate.conversion', value: 'affiliate.value' },
-    orders:       { name: 'Store orders',    conversion: 'orders.conversion',    value: 'orders.basket', counts: 'orders', checkout: true },
-    commission:   { name: 'Booking commission', planned: 'M6' },
-    mrr:          { name: 'Subscriptions (MRR)', planned: 'M6' },
-    platformFees: { name: 'Platform fees',   planned: 'M6' },
-    cloud:        { name: 'Cloud services',  planned: 'M6' },
+    orders:       { name: 'Store orders',    conversion: 'orders.conversion',    value: 'orders.basket', counts: 'orders' },
+    commission:   { name: 'Booking commission', conversion: 'bookings.conversion', value: 'bookings.commission', counts: 'bookings' },
+    mrr:          { name: 'Subscriptions (MRR)', stock: 'customers', value: 'saas.price' },
+    platformFees: { name: 'Platform fees',   stock: 'merchants', value: 'merchants.fee' },
+    cloud:        { name: 'Cloud services',  spare: 'compute', conversion: 'cloud.sold', value: 'cloud.price' },
   },
 
   // Resources the throughput sim checks every tick (designdoc Module 2): load = demand / capacity.
@@ -497,8 +771,21 @@ const CONTENT = {
     bandwidth: { name: 'Bandwidth', era: 1 },
     storage:   { name: 'Storage',   era: 1 },
     database:  { name: 'Database',  era: 3 },
-    // checkout: only buyers need it. Over 100% their checkouts fail (orders lost); everyone else is still served
-    writes:    { name: 'Checkout writes', short: 'Checkout', era: 4, checkout: true },
+    // caps: only buyers need it. Over 100% their checkouts fail (orders lost); everyone else is still served
+    writes:    { name: 'Checkout writes', short: 'Checkout', era: 4, caps: 'orders', per: 'perOrder.writes' },
+    // Era 5: every booking queues background jobs; past the queue's capacity bookings fail
+    queue:     { name: 'API and queue', short: 'Queue', era: 5, caps: 'commission', per: 'perBooking.jobs' },
+    // Era 8: each region adds syncs per visitor; out of sync capacity, visitors are dropped
+    replication: { name: 'Cross-region sync', short: 'Sync', era: 8 },
+    // Era 9: own data centres draw power; short of it, they only give part of their capacity
+    power:     { name: 'Power', era: 9, fleet: true },
+  },
+
+  // Customers who stay (designdoc Module 3): they join from served visitors and churn each month
+  stocks: {
+    sellers:   { name: 'sellers',   era: 5, join: 'sellers.signup',   churn: 'sellers.churn',   traffic: 'traffic.perSeller' },
+    customers: { name: 'customers', era: 6, join: 'saas.signup',      churn: 'saas.churn' },
+    merchants: { name: 'merchants', era: 8, join: 'merchants.signup', churn: 'merchants.churn', traffic: 'traffic.perMerchant' },
   },
 
   // Era gates and the cost step between eras (designdoc Module 6 'Cost and output curves')
@@ -532,11 +819,11 @@ const CONTENT = {
         desc: 'Instances that start themselves when load climbs', pros: 'Scales in seconds, pay only while running',
         cons: 'Dearest per unit; surprise bills in spikes',
         requires: [{ upgrade: 'loadbalancer', gte: 1 }], // autoscaled instances sit behind a load balancer
-        running: 2000, spinUp: 10, capacity: { compute: 40000, bandwidth: 10000 } },
+        running: 2000, spinUp: 10, capacity: { compute: 40000, bandwidth: 10000 }, upStat: 'awz.up' },
       { id: 'reserved', name: 'Cloud reserved', brand: 'AWZ', era: 5, billing: 'flat',
         desc: 'Commit to cloud capacity up front', pros: 'Cheapest cloud for your steady baseline',
         cons: 'Locked in: billed even when idle',
-        upfront: 1e12, running: 4000, delay: 5, capacity: { compute: 400000, bandwidth: 100000 }, refund: 0, locked: true },
+        upfront: 1e12, running: 4000, delay: 5, capacity: { compute: 400000, bandwidth: 100000 }, refund: 0, locked: true, upStat: 'awz.up' },
       { id: 'serverless', name: 'Serverless and edge functions', brand: 'Cloudflair', era: 6, billing: 'serverless',
         desc: 'Takes any load your servers can\'t, billed per request', pros: 'No idle cost, absorbs any spike',
         cons: 'Cold starts lose visitors; costly at steady volume',
@@ -550,7 +837,7 @@ const CONTENT = {
       { id: 'owndc', name: 'Own data centre', brand: 'Your own', era: 9, billing: 'flat',
         desc: 'Build a data centre, one hall at a time', pros: 'Lowest cost of all at endgame scale',
         cons: 'Enormous build cost, weeks per hall, power limits',
-        upfront: 1e24, running: 1.6e6, delay: [6 * 3600, 12 * 3600], capacity: { compute: 4e9, bandwidth: 1e9 }, refund: 0.3,
+        upfront: 1e24, running: 1.6e6, delay: [6 * 3600, 12 * 3600], capacity: { compute: 4e9, bandwidth: 1e9 }, refund: 0.3, power: 100,
         effects: [{ stat: 'health.decay', op: 'add', value: 0.05 }],
         failures: { mtbf: 3600, repair: 3600, event: 'deadserver' } },
     ],
@@ -593,7 +880,7 @@ const CONTENT = {
       trigger: { type: 'threshold', metric: 'storageLoad', gte: 1, warnAt: 0.8 },
       warning: 'meter', duration: null,
       effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
-      preparedBy: [{ upgrade: 'disk', hint: 'More room before it fills' }],
+      preparedBy: [{ upgrade: 'disk', hint: 'More room before it fills' }, { upgrade: 'objectstorage', hint: 'Object storage takes the logs off your disk' }],
       responses: [{ id: 'clearLogs', name: 'Clear logs', desc: 'Delete old logs (they fill up again)', cooldown: 30,
                     endsEvent: true, ops: [{ op: 'set', target: 'logsGB', value: 0 }] }] },
     { id: 'sslexpiry', name: 'SSL certificate expires', icon: '🔓', era: 2,
@@ -639,7 +926,7 @@ const CONTENT = {
       effects: [{ stat: 'traffic.organicMult', op: 'mult', value: [0.7, 1.3] }],
       preparedBy: [{ upgrade: 'contentstrategy', hint: 'Good content rides it out' }] },
     // A hardware failure with nothing to route around it (hosting failures.event): fired by the fleet, not a clock
-    { id: 'deadserver', name: 'Dead server in rotation', icon: '💀', era: 3,
+    { id: 'deadserver', name: 'Dead server in rotation', icon: '💀', era: 3, incident: 'small',
       desc: 'A failed server is still getting traffic: the site errors until it is pulled out',
       trigger: { type: 'external' },
       warning: 0, duration: [60, 180],
@@ -667,6 +954,140 @@ const CONTENT = {
         { id: 'checkoutQueue', name: 'Queue checkouts', desc: '+100% checkout writes, but 15% of buyers leave the queue',
           duration: 'event', effects: [{ stat: 'capacity.writes', op: 'pct', value: 1 }, { stat: 'orders.conversion', op: 'pct', value: -0.15 }] },
       ] },
+
+    /* ---------- Eras 5-9 (designdoc Module 5): threats scale with fame ---------- */
+    // Era 5: fake traffic eats capacity and earns nothing
+    { id: 'botflood', name: 'Scraper and bot flood', icon: '🤖', era: 5, threat: true, incident: 'small',
+      desc: 'Scrapers hammer your API: 1-3 junk requests for every real visitor',
+      trigger: { type: 'random', meanInterval: 2 * 3600, minGap: 30 * 60 },
+      warning: [5, 15], duration: [300, 900],
+      effects: [{ stat: 'traffic.junk', op: 'add', value: [1, 3] }],
+      preparedBy: [
+        { upgrade: 'ratelimit', hint: 'Rate limiting blocks bots' },
+        { upgrade: 'apigateway', hint: 'An API gateway filters some' },
+        { upgrade: 'datadoggo', hint: 'Dashboards spot it sooner' },
+      ],
+      responses: [{ id: 'blockIPs', name: 'Block IP range', desc: '-60% bot traffic for the rest of it', duration: 'event',
+                    effects: [{ stat: 'traffic.junk', op: 'pct', value: -0.6 }] }] },
+    { id: 'baddeploy', name: 'Bad deploy', icon: '🐛', era: 5, threat: true, incident: 'small',
+      desc: 'A release broke something: errors cost you up to half your revenue until it is rolled back',
+      trigger: { type: 'random', meanInterval: 2 * 3600, minGap: 30 * 60 },
+      warning: 0, duration: [900, 1800],
+      effects: [{ stat: 'revenue.mult', op: 'mult', value: [0.5, 0.8] }],
+      preparedBy: [
+        { upgrade: 'autotests', severity: -0.08, hint: 'Tests catch most of it (-8% a level)' },
+        { upgrade: 'cicd', duration: -0.15, hint: 'CI/CD rolls back sooner (-15% a level)' },
+      ],
+      responses: [{ id: 'rollback', name: 'Roll back', desc: 'Back to the last good release', cooldown: 10, endsEvent: true }] },
+    { id: 'dbcorrupt', name: 'Database corruption', icon: '🧨', era: 5, threat: true, incident: 'big',
+      desc: 'Data lost since the last backup: broken pages cost 40% of revenue, and a reputation hit',
+      trigger: { type: 'random', meanInterval: 4 * 3600, minGap: 3600 },
+      warning: 0, duration: null,
+      effects: [{ stat: 'revenue.mult', op: 'mult', value: 0.6 }],
+      onHit: [{ op: 'scale', target: 'reputation', value: 0.85 }, { op: 'scale', target: 'sellers', value: 0.97 }],
+      preparedBy: [{ upgrade: 'backups', severity: -0.25, hint: 'Better backups lose less (-25% a tier)' }],
+      responses: [{ id: 'restore', name: 'Restore from backup', desc: 'Roll the data back', cooldown: 30, endsEvent: true }] },
+    { id: 'mangobug', name: 'MangoDB data bug', icon: '🥭', era: 5, threat: true, incident: 'small',
+      desc: 'Some writes quietly vanish: -30% bookings and orders',
+      trigger: { type: 'random', meanInterval: 3 * 3600, minGap: 3600 },
+      requires: [{ upgrade: 'mangodb', gte: 1 }],
+      warning: 0, duration: [300, 900],
+      effects: [{ stat: 'bookings.conversion', op: 'mult', value: 0.7 }, { stat: 'orders.conversion', op: 'mult', value: 0.7 }],
+      responses: [{ id: 'patchMango', name: 'Patch the driver', desc: 'Upgrade MangoDB and replay the lost writes', cost: 1e9, endsEvent: true }] },
+    // A provider outage (designdoc Module 4b): everything on AWZ goes down
+    { id: 'yeast', name: 'AWZ us-yeast-1 outage', icon: '🍞', era: 5, threat: true,
+      desc: 'Your cloud provider is down: on-demand and reserved AWZ capacity is gone until it is back',
+      trigger: { type: 'random', meanInterval: 4 * 3600, minGap: 3600 },
+      requires: [{ metric: 'awzShare', gte: 0.25 }],
+      warning: 0, duration: [300, 1200],
+      effects: [{ stat: 'awz.up', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'multicloud', severity: -0.8, hint: 'Multi-cloud: a second provider carries on' }] },
+    // Era 6: attacks grow with your fame
+    { id: 'ddos', name: 'DDoS attack', icon: '☄️', era: 6, threat: true, incident: 'big',
+      desc: 'A botnet floods you: 10-50 junk requests for every real visitor. Elastic hosting bills for all of it',
+      trigger: { type: 'random', meanInterval: 3 * 3600, minGap: 45 * 60 },
+      warning: [5, 20], duration: [300, 1800],
+      effects: [{ stat: 'traffic.junk', op: 'add', value: [10, 50] }],
+      preparedBy: [
+        { upgrade: 'ddosprotect', hint: 'DDoS protection absorbs it' },
+        { upgrade: 'ratelimit', hint: 'Rate limiting blocks some' },
+        { upgrade: 'apigateway', hint: 'An API gateway filters some' },
+        { upgrade: 'monitoring', hint: 'Monitoring warns you sooner' },
+      ],
+      responses: [{ id: 'underAttack', name: '"Under attack" mode', when: 'both', duration: 'event',
+                    desc: 'Challenge every visitor: -80% attack traffic, but -20% signups and -10% bookings',
+                    effects: [{ stat: 'traffic.junk', op: 'pct', value: -0.8 }, { stat: 'saas.signup', op: 'pct', value: -0.2 },
+                              { stat: 'bookings.conversion', op: 'pct', value: -0.1 }] }] },
+    // The uptime SLA's con: service credits while uptime is under 99.9%
+    { id: 'slabreach', name: 'SLA breached', icon: '📉', era: 6,
+      desc: 'Uptime under 99.9%: you owe customers service credits (-15% subscription revenue)',
+      trigger: { type: 'threshold', metric: 'downtime', gte: 0.001, warnAt: 0.0005 },
+      requires: [{ upgrade: 'sla', gte: 1 }],
+      warning: 'meter', duration: null,
+      effects: [{ stat: 'saas.price', op: 'mult', value: 0.85 }],
+      preparedBy: [{ upgrade: 'multiaz', hint: 'More zones, fewer outages' }, { upgrade: 'statuspage', hint: 'Keep the site up' }] },
+    // Goggle Cloud's con (designdoc Module 4b)
+    { id: 'sunset', name: 'Goggle is shutting down a service', icon: '🪦', era: 6, threat: true,
+      desc: 'A service you use is being retired: -15% server compute until you migrate off it',
+      trigger: { type: 'random', meanInterval: 4 * 3600, minGap: 3600 },
+      requires: [{ upgrade: 'gogglecloud', gte: 1 }],
+      warning: 600, duration: [1200, 2400],
+      effects: [{ stat: 'servers.computeMult', op: 'pct', value: -0.15 }],
+      preparedBy: [{ upgrade: 'azzure', hint: 'Switch to Azzure to be rid of it' }],
+      responses: [{ id: 'migrateService', name: 'Migrate off it', desc: 'Move to another service', cost: 1e12, when: 'both', endsEvent: true }] },
+    // Era 7: incidents
+    { id: 'dcoutage', name: 'Data-centre outage', icon: '🌑', era: 7, threat: true, incident: 'big',
+      desc: 'A data centre goes dark: with one zone the site is down; each extra zone halves it',
+      trigger: { type: 'random', meanInterval: 3 * 3600, minGap: 3600 },
+      warning: 0, duration: [600, 1800],
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'multiaz', severity: -0.5, hint: 'Availability zones (-50% a zone)' }],
+      responses: [{ id: 'failover', name: 'Fail over', desc: 'Move traffic to a healthy data centre', cost: 1e15, cooldown: 60, endsEvent: true }] },
+    { id: 'breach', name: 'Security breach', icon: '🕵️', era: 7, threat: true, incident: 'big',
+      desc: 'Customer data leaked: fines (-20% revenue), half the signups, and customers leave',
+      trigger: { type: 'random', meanInterval: 6 * 3600, minGap: 2 * 3600 },
+      warning: 0, duration: [1800, 3600],
+      effects: [{ stat: 'revenue.mult', op: 'mult', value: 0.8 }, { stat: 'saas.signup', op: 'mult', value: 0.5 }],
+      onHit: [{ op: 'scale', target: 'reputation', value: 0.7 }, { op: 'scale', target: 'customers', value: 0.92 }],
+      preparedBy: [{ upgrade: 'securitytier', severity: -0.3, hint: 'Security tiers (-30% a tier)' }],
+      responses: [{ id: 'incidentResponse', name: 'Incident response', desc: 'Contain it, tell customers, pay the fines', cost: 3e15, endsEvent: true }] },
+    // Era 8: a platform's problems
+    { id: 'regionoutage', name: 'Region outage', icon: '🌋', era: 8, threat: true, incident: 'big',
+      desc: 'A whole cloud region goes dark',
+      trigger: { type: 'random', meanInterval: 5 * 3600, minGap: 3600 },
+      warning: 0, duration: [900, 2400],
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: [
+        { upgrade: 'regions', severity: -0.12, hint: 'More regions share the load (-12% a region)' },
+        { upgrade: 'drplan', severity: -0.25, duration: -0.2, hint: 'A disaster recovery plan (-25% a level)' },
+        { upgrade: 'multiaz', severity: -0.1, hint: 'Availability zones help a little' },
+      ],
+      responses: [{ id: 'failoverRegion', name: 'Fail over region', desc: 'Send everyone to the next region', cost: 1e18, cooldown: 60, endsEvent: true }] },
+    { id: 'flashsale', name: 'Merchant flash sale', icon: '⚡', era: 8,
+      desc: 'A big merchant runs a flash sale: 3-10x traffic you don\'t control. Serve it and cash in',
+      trigger: { type: 'random', meanInterval: 90 * 60, minGap: 20 * 60 },
+      warning: [5, 15], duration: [300, 900],
+      effects: [{ stat: 'traffic.spike', op: 'mult', value: [3, 10] }],
+      preparedBy: [
+        { upgrade: 'kubernetes', hint: 'Autoscaling follows it' },
+        { upgrade: 'regions', hint: 'More regions to serve it' },
+        { upgrade: 'monitoring', hint: 'Monitoring warns you sooner' },
+      ] },
+    { id: 'audit', name: 'Enterprise customer audit', icon: '📋', era: 8,
+      desc: 'A big customer audits you: pass (SOC 2 and 99.9% uptime) and the deal lands',
+      trigger: { type: 'scheduled', every: 8 * 3600, first: 2 * 3600 },
+      warning: 3 * 3600, duration: 60,
+      effects: [],
+      passWhen: [{ upgrade: 'securitytier', gte: 3 }, { metric: 'uptime', gte: 0.999 }],
+      onPass: [{ op: 'scale', target: 'customers', value: 1.15 }, { op: 'scale', target: 'merchants', value: 1.05 }],
+      preparedBy: [{ upgrade: 'securitytier', hint: 'SOC 2 compliance' }, { upgrade: 'multiaz', hint: '99.9% uptime' }] },
+    // Era 9: power is the limit
+    { id: 'heatwave', name: 'Heatwave', icon: '🥵', era: 9, threat: true,
+      desc: 'The grid is stretched: -30% power for your data centres',
+      trigger: { type: 'random', meanInterval: 4 * 3600, minGap: 3600 },
+      warning: [60, 300], duration: [900, 1800],
+      effects: [{ stat: 'capacity.power', op: 'mult', value: 0.7 }],
+      preparedBy: [{ upgrade: 'solarfarm', severity: -0.1, hint: 'Your own solar farm (-10% a level)' }, { upgrade: 'powergrid', hint: 'Spare power contracts' }] },
   ],
 };
 
@@ -676,15 +1097,18 @@ const METRIC_INFO = {
   earned:          { label: 'earned',            fmt: 'money', measured: true },
   sales:           { label: 'sales',             fmt: 'count', measured: true },
   orders:          { label: 'orders',            fmt: 'count', measured: true },
+  bookings:        { label: 'bookings',          fmt: 'count', measured: true },
   visitorsPerDay:  { label: 'visitors a day',    fmt: 'count', measured: true },
   revenuePerMonth: { label: 'revenue a month',   fmt: 'money', measured: true },
-  activeSellers:   { label: 'active sellers',    fmt: 'count' },
-  mrr:             { label: 'MRR',               fmt: 'money' },
+  activeSellers:   { label: 'active sellers',    fmt: 'count', measured: true },
+  mrr:             { label: 'MRR',               fmt: 'money', measured: true },
   uptime:          { label: 'uptime',            fmt: 'pct', measured: true },
-  merchants:       { label: 'merchants',         fmt: 'count' },
-  valuation:       { label: 'IPO valuation',     fmt: 'money' },
+  downtime:        { label: 'downtime',          fmt: 'pct', measured: true },
+  merchants:       { label: 'merchants',         fmt: 'count', measured: true },
+  valuation:       { label: 'IPO valuation',     fmt: 'money', measured: true },
   storageLoad:     { label: 'storage used',      fmt: 'pct', measured: true },
   sharedShare:     { label: 'capacity on shared hosting', fmt: 'pct', measured: true },
+  awzShare:        { label: 'capacity on AWZ',   fmt: 'pct', measured: true },
 };
 const METRICS = Object.keys(METRIC_INFO);
 // Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
@@ -694,8 +1118,15 @@ const REPUTATION_CHANNELS = ['organic', 'referral'];
 const RESOURCES = Object.keys(CONTENT.resources);
 // Upgrade categories hires level for free: one stat 'staff.levels.<cat>' each (the Team tab)
 const STAFF_CATS = Object.keys(CONTENT.stats).filter(k => k.startsWith('staff.levels.')).map(k => k.slice('staff.levels.'.length));
-// Resources only buyers use (checkout): overload loses orders, not visitors
-const CHECKOUT_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].checkout);
+// Resources only buyers use (caps: checkout writes, booking jobs): overload loses those conversions, not visitors
+const CHECKOUT_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].caps);
+// Resources owned hardware draws on (power): overload throttles those servers
+const FLEET_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].fleet);
+// Resources whose capacity is a stat and whose demand is visitors x perVisitor.<id> (database, sync...)
+const STAT_RESOURCES = RESOURCES.filter(r => !['compute', 'bandwidth', 'storage'].includes(r) && !CONTENT.resources[r].caps && !CONTENT.resources[r].fleet);
+// Customers who stay (CONTENT.stocks): sellers, customers, merchants
+const STOCKS = Object.keys(CONTENT.stocks || {});
+const MONTH_DAYS = 30;                 // a game month is 30 game days (progression.daySeconds each)
 
 /** Upkeep ($/s) of a set of owned levels { upgradeId: level }. Tiers replace, so only the current tier's upkeep counts. */
 function upkeepOf(levels, C = CONTENT) {
@@ -722,9 +1153,14 @@ const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled', 'externa
 const RESPONSE_WHEN = ['active', 'warning', 'both'];
 // State fields a response's 'set' op may change
 const RESPONSE_TARGETS = ['logsGB'];
+// What an event's onHit/onPass/onFail 'scale' ops may scale: state fields and stocks
+const HIT_TARGETS = ['reputation', 'audience', ...STOCKS];
+const INCIDENT_TIERS = ['small', 'big'];  // staff stat 'staff.<tier>' answers events with that incident
+const SECURITY_FILTER_MAX = 0.98;       // bot and attack traffic can never be blocked completely
 // State fields an upgrade's onBuy 'set' op may change
 const BUY_TARGETS = ['techDebt'];
 const AUDIENCE_MIN = 0.25;             // outages never shrink the search audience below this multiplier
+const EVENT_PREP_MAX = 3;              // preparedBy can at most triple an event's warning, duration or severity
 const EVENT_DEBUG_WARNING = 10;        // s: longest warning when the debug panel fires an event
 const EVENT_RATE_SMOOTHING = 30;       // s: how quickly a meter's fill-rate estimate follows changes
 const EVENT_FORECAST_HORIZON = 6 * 3600; // s: scheduled waves show on the forecast strip this far ahead
@@ -827,12 +1263,28 @@ function validateContent(C) {
   const res = C.resources || {};
   if (!Object.keys(res).length) err('resources', 'needs at least one resource');
   for (const [id, r] of Object.entries(res)) {
-    if (!r.name || !eraOk(r.era)) err(`resource ${id}`, 'needs name and an era');
-    if (!C.stats['capacity.' + id]) err(`resource ${id}`, `needs a stat capacity.${id}`);
-    if (!r.checkout && id !== 'storage' && !C.stats['perVisitor.' + id]) err(`resource ${id}`, `needs a stat perVisitor.${id}`);
+    const w = `resource ${id}`;
+    if (!r.name || !eraOk(r.era)) err(w, 'needs name and an era');
+    if (!C.stats['capacity.' + id]) err(w, `needs a stat capacity.${id}`);
+    if (r.caps && r.fleet) err(w, 'caps and fleet are different kinds: pick one');
+    if (r.caps != null) {
+      const m = (C.revenueModels || {})[r.caps];
+      if (!m || m.planned || m.stock || m.spare) err(w, `caps must name a per-visitor revenue model, not '${r.caps}'`);
+      if (!C.stats[r.per]) err(w, `caps needs per: a stat of units per conversion, not '${r.per}'`);
+    } else if (r.fleet != null) {
+      if (r.fleet !== true) err(w, 'fleet must be true or left out');
+      if (!(C.hosting?.models || []).some(m => m.power > 0)) err(w, 'a fleet resource needs a hosting model with power');
+    } else if (id !== 'storage' && !C.stats['perVisitor.' + id]) err(w, `needs a stat perVisitor.${id}`);
   }
-  if (Object.values(res).some(r => r.checkout) && !C.stats['perOrder.writes']) err('resources', 'checkout resources need the stat perOrder.writes');
   for (const id of HOSTING_RESOURCES) if (!res[id] || res[id].era !== 1) err('resources', `${id} must be an era 1 resource (servers add it)`);
+  for (const [id, k] of Object.entries(C.stocks || {})) {
+    const w = `stock ${id}`;
+    if (!k.name || !eraOk(k.era)) err(w, 'needs name and an era');
+    for (const f of ['join', 'churn']) if (!C.stats[k[f]]) err(w, `${f} must name a stat`);
+    if (k.traffic != null && !C.stats[k.traffic]) err(w, 'traffic must name a stat');
+    if (C.stats[id] || ['posts', 'subscribers', 'money'].includes(id)) err(w, 'id clashes with a stat or state field');
+  }
+  if (STOCKS.length && !C.stats['stocks.repChurn']) err('stocks', 'need the stat stocks.repChurn');
 
   C.eras.forEach((e, i) => {
     const w = `era ${e.id}`;
@@ -851,9 +1303,13 @@ function validateContent(C) {
     const w = `revenueModel ${id}`;
     if (!m.name) err(w, 'needs name');
     if (m.planned) continue;
-    for (const k of ['conversion', 'value']) if (!C.stats[m[k]]) err(w, `${k} must name a stat`);
+    if (m.stock != null && m.spare != null) err(w, 'stock and spare are different kinds: pick one');
+    const need = m.stock != null ? ['value'] : ['conversion', 'value'];
+    for (const k of need) if (!C.stats[m[k]]) err(w, `${k} must name a stat`);
+    if (m.stock != null && !(C.stocks || {})[m.stock]) err(w, `stock must name a stock, not '${m.stock}'`);
+    if (m.spare != null && !HOSTING_RESOURCES.includes(m.spare)) err(w, `spare must be one of ${HOSTING_RESOURCES.join(', ')}`);
     if (m.counts && !(METRIC_INFO[m.counts] && METRIC_INFO[m.counts].measured)) err(w, `counts must name a measured metric`);
-    if (m.checkout != null && typeof m.checkout !== 'boolean') err(w, 'checkout must be true or false');
+    if (m.counts && (m.stock != null || m.spare != null)) err(w, 'only per-visitor models count conversions');
   }
   if (C.revenueModels && C.eras[0] && C.revenueModels[C.eras[0].revenueModel]?.planned) err('era 1', 'revenue model cannot be planned');
   const pr = C.progression || {};
@@ -911,6 +1367,8 @@ function validateContent(C) {
       if (!(num(m.coldBounce) && m.coldBounce >= 0 && m.coldBounce < 1 && num(m.coldLatency) && m.coldLatency >= 0)) err(w, 'needs coldBounce 0..1 and coldLatency >= 0');
     } else err(w, `unknown billing '${m.billing}'`);
     conds(w, m.requires);
+    if (m.upStat != null && !C.stats[m.upStat]) err(w, `upStat must name a stat, not '${m.upStat}'`);
+    if (m.power != null && !(m.billing === 'flat' && num(m.power) && m.power > 0)) err(w, 'power (MW per server) is for flat models, > 0');
   }
   for (const kind of ['plan', 'ondemand', 'serverless'])
     if ((ho.models || []).filter(m => m.billing === kind).length > 1) err('hosting', `at most one '${kind}' model`);
@@ -932,6 +1390,9 @@ function validateContent(C) {
     if (!C.stats[k]) err(`stat ${k}`, 'required by decay and crashes');
     else if (!(C.stats[k].base >= 0)) err(`stat ${k}`, 'must be >= 0');
   if (C.stats['crash.maxLoss'] && !(C.stats['crash.maxLoss'].base <= 1)) err('stat crash.maxLoss', 'must be at most 1');
+  for (const k of ['traffic.junk', 'security.filter', 'events.threatSeverity', 'ondemand.spinUpMult', 'ondemand.costMult',
+                   'staff.respondDelay', 'valuation.multiple'])
+    if (!C.stats[k]) err(`stat ${k}`, 'required by the eras 5-9 mechanics');
   if (C.stats['latency.slowAt'] && !(C.stats['latency.slowAt'].base > 0 && C.stats['latency.slowAt'].base < 1))
     err('stat latency.slowAt', 'must be between 0 and 1');
 
@@ -964,6 +1425,20 @@ function validateContent(C) {
       for (const f of ['warning', 'duration', 'severity']) if (p[f] != null && !num(p[f])) err(w, `preparedBy ${p.upgrade}: ${f} must be a number`);
     }
     conds(w, e.preventedBy);
+    if (e.threat != null && e.threat !== true) err(w, 'threat must be true or left out');
+    if (e.incident != null) {
+      if (!INCIDENT_TIERS.includes(e.incident)) err(w, `incident must be one of ${INCIDENT_TIERS.join(', ')}`);
+      else if (!C.stats['staff.' + e.incident]) err(w, `incident needs the stat staff.${e.incident}`);
+      if (!(e.responses || []).length) err(w, 'an incident needs a response for staff to tap');
+    }
+    for (const f of ['onHit', 'onPass', 'onFail']) {
+      if (e[f] == null) continue;
+      if (!Array.isArray(e[f])) { err(w, `${f} must be a list`); continue; }
+      for (const op of e[f]) if (op.op !== 'scale' || !HIT_TARGETS.includes(op.target) || !(num(op.value) && op.value >= 0))
+        err(w, `${f}: ops are { op: 'scale', target: one of ${HIT_TARGETS.join(', ')}, value >= 0 }`);
+    }
+    if ((e.onPass || e.onFail) && !e.passWhen) err(w, 'onPass and onFail need passWhen');
+    if (e.passWhen) { if (!Array.isArray(e.passWhen) || !e.passWhen.length) err(w, 'passWhen must list conditions'); else conds(w, e.passWhen); }
     for (const r of e.responses || []) {
       const rw = `${w} response ${r.id}`;
       if (!r.id || !r.name) err(w, 'response needs id and name');

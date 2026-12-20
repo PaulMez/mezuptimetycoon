@@ -42,7 +42,7 @@ function newState() {
     logsGB: 0,    // storage used by logs (posts add theirs on top)
     audience: 1,  // multiplier on search traffic: grows while the site is up, outages past the grace period shrink it
     techDebt: 0,  // extra share of requests per visitor from posts since the last refactor
-    outage: null, // while the site is down: { t (s down), cause, kept (share of customers left, this outage), lostSubs, lostAudience }
+    outage: null, // while the site is down: { t (s down), cause, kept (share of customers left, this outage), lostSubs, lostAudience, lostStocks: { id: n } }
     uptime: 1,    // 0..1, rolling share of time the site was up (window: stat uptime.window)
     boosts: [],   // { source, channel, visitors, remaining }
     mods: [],     // timed modifiers (event responses): { source, name, effects, remaining (s, or null = until event `event` ends), event? }
@@ -55,7 +55,8 @@ function newState() {
     upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
     sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.start ?? s.min])),
     era: 1,
-    tally: Object.fromEntries(TALLIES.map(k => [k, 0])), // conversions counted for gates: sales, orders
+    tally: Object.fromEntries(TALLIES.map(k => [k, 0])), // conversions counted for gates: sales, orders, bookings
+    stocks: Object.fromEntries(STOCKS.map(k => [k, 0])), // customers who stay (CONTENT.stocks): sellers, customers, merchants
     window: newWindow(),
     fleet: newFleet(),
     holds: {},     // seconds each 'for' condition of the current era's gate has held, by index
