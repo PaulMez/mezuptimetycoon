@@ -36,7 +36,6 @@ const DebugUI = {
       return b;
     });
     button('debug-hosting', 'Hardware failure', () => { if (!Sim.hardwareFailure()) Sim.say('No dedicated or owned server online to fail'); this.refresh(); });
-    button('debug-hosting', 'Noisy neighbour', () => { Sim.noisyNeighbour(); this.refresh(); });
     button('debug-hosting', 'Finish orders', () => { Sim.finishFleet(); Sim.tick(); this.refresh(); });
     if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';
     for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
@@ -70,8 +69,11 @@ const DebugUI = {
       const f = state.fleet, h = L.hosting;
       lines.push(`Hosting ${fmtMoney(h.total)}/s (flat ${fmtMoney(h.flat)}, on-demand ${fmtMoney(h.ondemand)}, serverless ${fmtMoney(h.serverless)}) · `
         + FLEET.filter(m => f.units[m.id] || Sim.ordering(m.id)).map(m => `${m.id} ${Sim.online(m.id)}/${f.units[m.id]}+${Sim.ordering(m.id)}`).join(', ')
-        + ` · od ${f.odActive}+${f.odBooting.length}/${f.odCap}${f.noisy > 0 ? ' · noisy' : ''}`);
+        + ` · od ${f.odActive}+${f.odBooting.length}/${f.odCap}`);
     }
+    const evs = state.events.map(x => `${x.id} ${x.phase}${x.left != null ? ' ' + fmtDuration(x.left) : ''}`);
+    const clocks = Object.entries(state.eventTimers).map(([id, t]) => `${id} in ${fmtDuration(Math.max(0, t - state.simTime))}`);
+    lines.push(`Events: ${evs.join(', ') || 'none'} · clocks: ${clocks.join(', ') || 'none'}`);
     $('debug-info').textContent = lines.join('\n');
     for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
     for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);

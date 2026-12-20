@@ -15,7 +15,7 @@
   <header>
     <div class="browserbar">
       <span class="dots">●●●</span>
-      <div class="url">🔒 https://<b id="url-domain">yoursite.com</b></div>
+      <div class="url" id="url"><span id="url-lock">🔒</span> <span id="url-scheme">https://</span><b id="url-domain">yoursite.com</b></div>
       <span class="site" id="site-name"></span>
     </div>
     <div class="stats">
@@ -25,6 +25,7 @@
       <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div></div>
     </div>
     <div class="substats" id="subs">0 subs</div>
+    <div class="forecast" id="forecast" aria-label="Forecast: upcoming waves"><span class="fc-empty" id="fc-empty">No waves forecast</span></div>
     <div class="meter">
       <div class="meter-row"><span id="load-label">Bottleneck</span><span id="load-text">0%</span></div>
       <div class="bar"><div id="load-bar"></div></div>
@@ -113,6 +114,7 @@
 <script src="js/content.js"></script>
 <script src="js/state.js"></script>
 <script src="js/sim.js"></script>
+<script src="js/events.js"></script>
 <script src="js/save.js"></script>
 <script src="js/format.js"></script>
 <script src="js/ui.js"></script>

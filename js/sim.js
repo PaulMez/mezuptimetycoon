@@ -46,6 +46,7 @@ const Sim = {
       if (s) for (const m of d.effects) apply(m, s, true);
     }
     for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
+    for (const ev of state.events) if (ev.phase === 'active') for (const m of ev.effects) apply(m, 1);
     for (const h of FLEET) { const n = state.fleet.units[h.id]; if (n && h.effects) for (const m of h.effects) apply(m, n, true); }
     if (state.startup) for (const m of this.niche().effects || []) apply(m, 1);
 
@@ -77,11 +78,12 @@ const Sim = {
     if (name === 'revenuePerMonth') return this.windowSum('revenue') * 30;
     if (name === 'storageLoad') return this.storageUsed() / this.stat('capacity.storage');
     if (name === 'uptime') return state.uptime;
+    if (name === 'sharedShare') return this.sharedShare();
     return 0; // not measured yet: later eras add sellers, MRR...
   },
   /** Total over the rolling game day (the slice being filled plus the full ones before it). */
   windowSum(key) { return state.window[key].reduce((a, b) => a + b, 0); },
-  conditionValue(c) { return c.metric ? this.metric(c.metric) : this.stat(c.stat); },
+  conditionValue(c) { return c.metric ? this.metric(c.metric) : c.upgrade ? this.lvl(c.upgrade) : this.stat(c.stat); },
   meets(c) { return this.conditionValue(c) >= c.gte; },
 
   /* --- eras: gates, launch cost, revenue streams --- */
@@ -126,19 +128,8 @@ const Sim = {
   /** Revenue/s per served visitor from one stream. */
   streamRate(m) { return this.stat(m.conversion) * this.stat(m.value) * this.stat('revenue.mult'); },
 
-  /** Fire an event now (debug panel; the event engine with triggers and responses is task-09). */
-  triggerEvent(id) {
-    const e = this.event(id);
-    if (!e) return false;
-    if (e.preventedBy && e.preventedBy.every(c => this.meets(c))) { this.say(`${e.name}: prevented`); return true; }
-    const roll = v => Array.isArray(v) ? v[0] + Math.random() * (v[1] - v[0]) : v;
-    const effects = e.effects.map(m => ({ stat: m.stat, op: m.op, value: roll(m.value) }));
-    const remaining = e.duration == null ? EVENT_FALLBACK_DURATION : roll(e.duration);
-    state.mods.push({ source: 'event:' + e.id, name: e.name, effects, remaining });
-    this.dirty();
-    this.say(`Event: ${e.name}${e.desc ? ' (' + e.desc + ')' : ''}`);
-    return true;
-  },
+  /** Fire an event now (debug panel). The event engine is js/events.js. */
+  triggerEvent(id) { return Events.trigger(id); },
 
   setEra(id) {
     const e = this.era(id);
@@ -237,7 +228,14 @@ const Sim = {
   ordering(id) { return state.fleet.orders.filter(o => o.model === id).length; },
   /** Servers of a model serving traffic now. */
   online(id) { const n = state.fleet.units[id]; return n && Math.max(0, n - this.repairing(id)); },
-  noisyFactor() { const n = this.hostingOf('plan')?.noisy; return n && state.fleet.noisy > 0 ? n.factor : 1; },
+  noisyFactor() { return this.stat('shared.speed'); },
+  /** Share of raw compute (servers online + shared host) that is on shared hosting: the noisy event needs it. */
+  sharedShare() {
+    const shared = this.stat('capacity.compute');
+    let total = shared;
+    for (const m of FLEET) total += this.online(m.id) * m.capacity.compute;
+    return total > 0 ? shared / total : 0;
+  },
   /** Raw capacity (before health) of the shared host and every server online. Cached: fleet changes call dirty(). */
   fixedCapacity() {
     if (this._fixed) return this._fixed;
@@ -348,15 +346,6 @@ const Sim = {
     this.say(`Hardware failure! A ${m.name.toLowerCase()} is offline for ${fmtDuration(m.failures.repair)}`);
     return true;
   },
-  /** Start a noisy-neighbour slowdown on the shared host now (debug panel; random ones come from stepFleet). */
-  noisyNeighbour() {
-    const n = this.hostingOf('plan')?.noisy;
-    if (!n) return false;
-    this.dirty();
-    state.fleet.noisy = Array.isArray(n.duration) ? n.duration[0] + Math.random() * (n.duration[1] - n.duration[0]) : n.duration;
-    this.say(`Noisy neighbour on your shared host: -${Math.round((1 - n.factor) * 100)}% shared capacity`);
-    return true;
-  },
   /** Finish every order and repair now (debug panel). */
   finishFleet() {
     for (const o of state.fleet.orders) o.remaining = 0;
@@ -364,7 +353,7 @@ const Sim = {
     state.fleet.odBooting = state.fleet.odBooting.map(() => 0);
   },
 
-  /** One tick of the fleet: deliveries, repairs, failures, noisy neighbours, on-demand autoscaling. */
+  /** One tick of the fleet: deliveries, repairs, hardware failures, on-demand autoscaling. */
   stepFleet(dt, demand) {
     const f = state.fleet;
     if (f.orders.length) {
@@ -387,10 +376,6 @@ const Sim = {
       const n = this.online(m.id);
       if (n > 0 && Math.random() < n * dt / m.failures.mtbf) this.hardwareFailure(m.id);
     }
-    // Noisy neighbours on the shared host
-    const noisy = this.hostingOf('plan')?.noisy;
-    if (f.noisy > 0) { f.noisy = Math.max(0, f.noisy - dt); if (f.noisy === 0) { this.dirty(); this.say('Your shared host is quiet again'); } }
-    else if (noisy && Math.random() < dt / noisy.meanInterval) this.noisyNeighbour();
 
     // On-demand: instances boot toward the number needed to hold targetLoad, up to the cap; extra ones stop at once
     const od = this.hostingOf('ondemand');
@@ -510,19 +495,22 @@ const Sim = {
     const dt = TICK_DT;
     // Stats only change with upgrades, sliders and timed modifiers; those paths call dirty()
 
-    // Cooldowns, boosts and timed modifiers
+    // Cooldowns, boosts and timed modifiers (remaining null = lasts until its event ends)
     for (const id in state.cooldowns) state.cooldowns[id] = Math.max(0, state.cooldowns[id] - dt);
     for (const b of state.boosts) b.remaining -= dt;
     state.boosts = state.boosts.filter(b => b.remaining > 0);
     if (state.mods.length) {
-      for (const m of state.mods) m.remaining -= dt;
-      const over = state.mods.filter(m => m.remaining <= 0);
+      for (const m of state.mods) if (m.remaining != null) m.remaining -= dt;
+      const over = state.mods.filter(m => m.remaining != null && m.remaining <= 0);
       if (over.length) {
-        state.mods = state.mods.filter(m => m.remaining > 0);
+        state.mods = state.mods.filter(m => !over.includes(m));
         for (const m of over) this.say(`${m.name} is over`);
         this.dirty();
       }
     }
+
+    // Events: forecast, triggers, warnings, durations (js/events.js)
+    Events.tick(dt);
 
     // Staff doing taps automatically (stat 'auto.<tap id>' = taps per second)
     for (const a of TAPS) {
@@ -599,8 +587,11 @@ const Sim = {
     this.recordWindow(served * dt, revenue * dt, dt);
     this.updateHolds(dt);
 
-    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster
-    const quality = visitors > 0 ? served / visitors : (down ? 0 : 1);
+    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster.
+    //    Spike overflow is a missed payday, not a bad review: only serving fewer than the
+    //    normal (unspiked) traffic counts against you.
+    const spike = this.stat('traffic.spike');
+    const quality = visitors > 0 ? Math.min(1, served * Math.max(1, spike) / visitors) : (down ? 0 : 1);
     const rate = this.stat(quality > state.reputation ? 'reputation.gainRate' : 'reputation.lossRate');
     state.reputation += (quality - state.reputation) * Math.min(1, rate * dt);
 

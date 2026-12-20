@@ -26,7 +26,6 @@ function newFleet() {
     odActive: 0,     // on-demand instances running
     odBooting: [],   // seconds left for each instance starting up
     serverless: false,
-    noisy: 0,        // seconds of noisy-neighbour slowdown left on the shared host
     billAvg: 0,      // running average of the hosting bill, for spike warnings
     spiking: false,  // a spike bill warning is showing
   };
@@ -43,7 +42,10 @@ function newState() {
     logsGB: 0,    // storage used by logs (posts add theirs on top)
     uptime: 1,    // 0..1, rolling share of time the site was up (window: stat uptime.window)
     boosts: [],   // { source, channel, visitors, remaining }
-    mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
+    mods: [],     // timed modifiers (event responses): { source, name, effects, remaining (s, or null = until event `event` ends), event? }
+    events: [],   // running events (js/events.js): { id, phase: 'warning'|'active', left (s, or null = until fixed), effects, forced? }
+    eventTimers: {},    // next due time (simTime, s) per random/scheduled/countdown event id
+    eventCooldowns: {}, // seconds left per event response id
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
