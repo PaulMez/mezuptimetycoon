@@ -19,11 +19,17 @@ js/startup.js     Startup, SetupUI, SaveUI
 js/away.js        AwayUI: the 'while you were away' summary
 js/debug.js       hidden debug panel
 js/main.js        boot()
+tools/engine.js       Node: loads the sim engine headlessly (not deployed)
+tools/balance-bot.js  Node: headless balancing bot (not deployed)
 ```
 
 They are classic scripts (not ES modules) that share one global scope, so order matters:
 a file may only use, at load time, names from files above it. Add a new file as a `<script src>`
 tag in `index.html` in the right place, and add it to the artifact republish (below).
+
+The sim engine (`config`, `content`, `state`, `format`, `sim`, `events`) must stay free of the DOM,
+`window` and storage: `tools/engine.js` runs those files in Node, and CI runs a short bot game to check
+it still works. UI, saving and the loop belong in the other files.
 
 Bump `VERSION` in `js/config.js` for any change you want to see on the phone.
 
@@ -59,3 +65,19 @@ Host notes:
 
 `python3 -m http.server 8090` from the repo root, then open http://localhost:8090/.
 Opening `index.html` straight from disk (`file://`) also works, since there are no modules or fetches.
+
+## Balancing bot
+
+`node tools/balance-bot.js` plays the game headlessly as an active player who always buys the
+best-value thing, as fast as the CPU allows, and prints the game time to reach each era against
+the era's `targetTime`, with purchases and the longest gap between them per era.
+
+```
+node tools/balance-bot.js                       # one run, seed 1, up to 24h of game time
+node tools/balance-bot.js --runs 5 --niche food # median and range over seeds 1-5
+node tools/balance-bot.js --hours 2 --verbose   # log every purchase and era launch
+node tools/balance-bot.js --json                # machine-readable result
+```
+
+Runs are repeatable: the same seed and content give the same result. Its own code is documented at
+the top of the file. To drive the engine from another script, use `loadEngine()` from `tools/engine.js`.

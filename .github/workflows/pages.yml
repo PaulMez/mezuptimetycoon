@@ -26,7 +26,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check scripts parse
-        run: for f in js/*.js; do node --check "$f"; done
+        run: for f in js/*.js tools/*.js; do node --check "$f"; done
+
+      - name: Check the sim runs headlessly (balancing bot, 6 game minutes)
+        run: node tools/balance-bot.js --hours 0.1
 
       - name: Assemble site
         run: |
