@@ -40,6 +40,9 @@ function newState() {
     health: 100,
     reputation: CONTENT.stats['reputation.start'].base,  // 0..1
     logsGB: 0,    // storage used by logs (posts add theirs on top)
+    audience: 1,  // multiplier on search traffic: grows while the site is up, outages past the grace period shrink it
+    techDebt: 0,  // extra share of requests per visitor from posts since the last refactor
+    outage: null, // while the site is down: { t (s down), cause, kept (share of customers left, this outage), lostSubs, lostAudience }
     uptime: 1,    // 0..1, rolling share of time the site was up (window: stat uptime.window)
     boosts: [],   // { source, channel, visitors, remaining }
     mods: [],     // timed modifiers (event responses): { source, name, effects, remaining (s, or null = until event `event` ends), event? }

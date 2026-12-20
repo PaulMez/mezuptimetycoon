@@ -49,13 +49,21 @@ const Effects = {
   preview(d) {
     if (Sim.maxed(d.id)) return null;
     const before = this.outcomes(), upkeep0 = Sim.upkeep();
-    // Buying a row of a group also drops its rivals: preview that too
+    // Buying a row of a group also drops its rivals; onBuy ops run too: preview both
     const rivals = Sim.rivals(d).map(r => [r.id, state.upgrades[r.id]]);
+    const saved = (d.onBuy || []).map(op => [op.target, state[op.target]]);
     for (const [id] of rivals) state.upgrades[id] = 0;
-    state.upgrades[d.id] += 1; Sim.dirty();
+    state.upgrades[d.id] += 1;
+    for (const op of d.onBuy || []) state[op.target] = op.value;
+    Sim.dirty();
     let after, upkeep1;
     try { after = this.outcomes(); upkeep1 = Sim.upkeep(); }
-    finally { state.upgrades[d.id] -= 1; for (const [id, n] of rivals) state.upgrades[id] = n; Sim.dirty(); }
+    finally {
+      state.upgrades[d.id] -= 1;
+      for (const [id, n] of rivals) state.upgrades[id] = n;
+      for (const [k, v] of saved) state[k] = v;
+      Sim.dirty();
+    }
 
     const lines = [], fixes = new Set();
     const changed = k => {
@@ -113,7 +121,7 @@ const UI = {
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
-                      'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty',
+                      'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty', 'outage',
                       'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch']) this.el[id] = $(id);
     this.el['era-launch'].addEventListener('click', () => Sim.advanceEra());
     this.el.chipEls = {};
@@ -365,7 +373,9 @@ const UI = {
     this.el.dropped.className = 'stat-label bad';
     this.el.uptime.textContent = fmtPct(state.uptime);
     this.el.uptime.className = 'stat-value ' + (state.uptime >= 0.999 ? 'good' : state.uptime >= 0.99 ? 'warn' : 'bad');
-    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${fmtNum(state.posts)} ${Sim.niche().post}s · rep ${Math.round(state.reputation * 100)}%`;
+    const debt = state.techDebt >= 0.01 ? ` · tech debt +${Math.round(state.techDebt * 100)}% req` : '';
+    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${fmtNum(state.posts)} ${Sim.niche().post}s · rep ${Math.round(state.reputation * 100)}%${debt}`;
+    this.renderOutage();
 
     // Status: Healthy / Slow / Down (designdoc Module 7)
     const slowAt = Sim.stat('latency.slowAt');
@@ -450,6 +460,23 @@ const UI = {
     const now = performance.now();
     const affordChanged = OWNABLE.some(d => this.el.upgradeRows[d.id].btn.disabled !== this.cardDisabled(d));
     if (affordChanged || !(now - this.cardsAt < CARD_REFRESH_MS)) { this.cardsAt = now; this.renderCards(); }
+  },
+
+  /** Outage banner: the two crash stages (grace period, then customers leaving). */
+  renderOutage() {
+    const o = state.outage, box = this.el.outage;
+    box.hidden = !o;
+    if (!o) return;
+    const left = Sim.graceLeft();
+    let text = `🔴 Down ${fmtDuration(o.t)}: ${o.cause}. ${Sim.crashFix()}! `;
+    if (left > 0) text += `Income paused, reputation draining. Customers leave in ${fmtDuration(Math.ceil(left))}.`;
+    else {
+      const maxLoss = Sim.stat('crash.maxLoss'), lostPct = Math.round((1 - o.kept) * 100);
+      text += `Customers leaving: ${lostPct}% gone` + (o.lostSubs >= 1 ? ` (${fmtNum(Math.floor(o.lostSubs))} subscribers)` : '')
+        + (o.kept <= 1 - maxLoss + 1e-9 ? `, the most one outage can take.` : `, up to ${Math.round(maxLoss * 100)}%.`);
+    }
+    if (box.textContent !== text) box.textContent = text;
+    box.classList.toggle('churning', !(left > 0));
   },
 
   /** Address bar: http:// with no SSL, 🔒 https:// with it, a red warning while it is expired. */

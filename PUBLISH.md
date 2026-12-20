@@ -10,12 +10,13 @@ js/content.js     CONTENT data (all balancing) + validateContent
 js/state.js       newState() and the global state
 js/sim.js         Sim: pure game logic, no DOM
 js/events.js      Events: event engine (forecast, triggers, responses), no DOM
-js/save.js        Save: localStorage, export/import, offline catch-up, claude.hot
+js/save.js        Save: localStorage, export/import, offline catch-up (to the first crash), claude.hot
 js/format.js      number/money/duration formatting
 js/ui.js          UI: renders state, forwards input to Sim
 js/loop.js        fixed-step loop on requestAnimationFrame
 js/confirm.js     two-tap confirm (sandboxed hosts block confirm())
 js/startup.js     Startup, SetupUI, SaveUI
+js/away.js        AwayUI: the 'while you were away' summary
 js/debug.js       hidden debug panel
 js/main.js        boot()
 ```

@@ -25,6 +25,7 @@
       <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div></div>
     </div>
     <div class="substats" id="subs">0 subs</div>
+    <div class="outage" id="outage" hidden></div>
     <div class="forecast" id="forecast" aria-label="Forecast: upcoming waves"><span class="fc-empty" id="fc-empty">No waves forecast</span></div>
     <div class="meter">
       <div class="meter-row"><span id="load-label">Bottleneck</span><span id="load-text">0%</span></div>
@@ -92,6 +93,14 @@
   <button type="button" class="wide" id="close-save">Close</button>
 </dialog>
 
+<dialog id="away-dialog">
+  <h3>While you were away</h3>
+  <p class="hint" id="away-time"></p>
+  <div id="away-rows"></div>
+  <div id="away-crash"></div>
+  <button type="button" class="wide" id="close-away">Back to work</button>
+</dialog>
+
 <dialog id="debug-dialog">
   <h3>Debug</h3>
   <p class="hint" id="debug-info"></p>
@@ -105,6 +114,8 @@
   <div class="row" id="debug-hosting"></div>
   <h4>Trigger event</h4>
   <div class="row" id="debug-events"></div>
+  <h4>Simulate time away</h4>
+  <div class="row" id="debug-away"></div>
   <h4>Save</h4>
   <button type="button" class="wide danger" id="debug-reset">Reset save</button>
   <button type="button" class="wide" id="close-debug">Close</button>
@@ -121,6 +132,7 @@
 <script src="js/loop.js"></script>
 <script src="js/confirm.js"></script>
 <script src="js/startup.js"></script>
+<script src="js/away.js"></script>
 <script src="js/debug.js"></script>
 <script src="js/main.js"></script>
 </body>

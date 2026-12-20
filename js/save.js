@@ -64,6 +64,12 @@ const Save = {
     if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
     if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
     if (!(typeof s.uptime === 'number' && s.uptime >= 0 && s.uptime <= 1)) s.uptime = 1;
+    // Decay and crashes (task-10)
+    if (!(typeof s.audience === 'number' && s.audience > 0 && isFinite(s.audience))) s.audience = 1;
+    if (!(typeof s.techDebt === 'number' && s.techDebt >= 0 && isFinite(s.techDebt))) s.techDebt = 0;
+    const o = s.outage, okNum = v => typeof v === 'number' && v >= 0 && isFinite(v);
+    s.outage = o && typeof o === 'object' && okNum(o.t) && okNum(o.kept) && o.kept <= 1 && okNum(o.lostSubs) && okNum(o.lostAudience)
+      ? { t: o.t, cause: String(o.cause || 'The site went down'), kept: o.kept, lostSubs: o.lostSubs, lostAudience: o.lostAudience } : null;
     // Events: drop ones removed from the content; saves from before task-09 have no event fields
     const statsOk = list => Array.isArray(list) && list.every(m => CONTENT.stats[m.stat]);
     if (!Array.isArray(s.events)) s.events = [];
@@ -133,31 +139,66 @@ const Save = {
     }
   },
 
-  /** Run the sim for `seconds` of real time away (capped) and report the result. */
+  /** Summary of the last catch-up for the 'while you were away' dialog (AwayUI shows it, then clears it). */
+  report: null,
+
+  /** Simulate `seconds` of real time away (designdoc Module 6 'Offline progress'): the full sim runs
+      until the first crash point or the offline cap; after a crash the site stays down for the rest
+      of the capped time (Sim.fastForwardOutage). Leaves the summary in Save.report. */
   catchUp(seconds) {
-    if (!(seconds > 1)) return;
-    const capped = Math.min(seconds, OFFLINE_CAP_SECONDS);
-    const ticks = Math.floor(capped * TICK_RATE);
-    const startMoney = state.money;
+    if (!(seconds > 1) || !state.startup) return; // no run yet: nothing to simulate
+    const cap = Sim.offlineCap(), capped = Math.min(seconds, cap);
+    const start = { money: state.money, subscribers: state.subscribers, audience: state.audience,
+                    reputation: state.reputation, posts: state.posts, lostSubs: state.outage?.lostSubs || 0 };
+    const wasDown = !!state.outage;
     Events.fired = [];
-    let downAt = null;
-    for (let i = 0; i < ticks; i++) {
-      Sim.tick();
-      if (downAt === null && state.health <= 0) downAt = i / TICK_RATE;
+    const ticks = Math.floor(capped * TICK_RATE);
+    let i = 0;
+    if (!wasDown) for (; i < ticks; i++) { Sim.tick(); if (state.outage) { i++; break; } }
+    const crashAt = !wasDown && state.outage ? i / TICK_RATE : null;
+    let adsPaused = false;
+    if (state.outage) {
+      // Nobody is there to keep paying for ads into a dead site
+      for (const d of SLIDERS) if (state.sliders[d.id] > d.min) { state.sliders[d.id] = d.min; adsPaused = true; }
+      Sim.dirty();
+      Sim.fastForwardOutage((ticks - i) / TICK_RATE);
     }
-    const earned = state.money - startMoney;
-    let msg = `While you were away (${fmtDuration(capped)}${seconds > capped ? ', capped' : ''}): ${earned >= 0 ? '+' : ''}${fmtMoney(earned)}`;
-    if (downAt !== null) msg += `. Site went down after ${fmtDuration(downAt)}. Do maintenance!`;
-    const sep = () => /[.!]$/.test(msg) ? ' ' : '. ';
-    if (Events.fired.length) {
-      const counts = {};
-      for (const n of Events.fired) counts[n] = (counts[n] || 0) + 1;
-      msg += sep() + 'Events: ' + Object.entries(counts).map(([n, c]) => c > 1 ? `${n} x${c}` : n).join(', ');
-    }
-    const ongoing = state.events.filter(x => x.phase === 'active').map(x => Sim.event(x.id).name);
-    if (ongoing.length) msg += `${sep()}Still happening: ${ongoing.join(', ')}!`;
+
+    const counts = {};
+    for (const n of Events.fired) counts[n] = (counts[n] || 0) + 1;
+    const o = state.outage;
+    const r = this.report = {
+      away: seconds, capped, cap, wasCapped: seconds > capped,
+      earned: state.money - start.money,
+      posts: state.posts - start.posts,
+      subscribers: state.subscribers - start.subscribers,
+      repFrom: start.reputation, repTo: state.reputation,
+      events: Object.entries(counts),
+      ongoing: state.events.filter(x => x.phase === 'active').map(x => Sim.event(x.id).name),
+      adsPaused,
+      crash: o ? {
+        at: crashAt, wasDown, cause: o.cause, fix: Sim.crashFix(), down: o.t,
+        grace: Sim.stat('crash.grace'), maxLoss: Sim.stat('crash.maxLoss'),
+        lostSubs: o.lostSubs - (wasDown ? start.lostSubs : 0),
+        lostAudience: start.audience > 0 ? 1 - state.audience / start.audience : 0,
+        capped: o.kept <= 1 - Sim.stat('crash.maxLoss') + 1e-9,
+      } : null,
+    };
     Sim.messages = [];
-    Sim.say(msg);
+    Sim.say(this.summaryLine(r));
+  },
+
+  /** One-line version of a catch-up report (the log line under the header). */
+  summaryLine(r) {
+    let msg = `While you were away (${fmtDuration(r.capped)}${r.wasCapped ? ', capped' : ''}): ${r.earned >= 0 ? '+' : ''}${fmtMoney(r.earned)}`;
+    if (r.events.length) msg += '. Events: ' + r.events.map(([n, c]) => c > 1 ? `${n} x${c}` : n).join(', ');
+    if (r.crash) {
+      const c = r.crash;
+      msg += c.wasDown ? `. Still down: ${c.cause}` : `. Crashed after ${fmtDuration(c.at)}: ${c.cause}`;
+      if (c.lostSubs >= 1) msg += `. ${fmtNum(Math.floor(c.lostSubs))} subscribers left`;
+      msg += `. ${c.fix}!`;
+    } else if (r.ongoing.length) msg += `. Still happening: ${r.ongoing.join(', ')}!`;
+    return msg;
   },
 
   /** Base64 of the packed save, safe for any characters. */
@@ -203,7 +244,7 @@ const Save = {
     try {
       const { savedAt } = JSON.parse(raw);
       const away = (Date.now() - savedAt) / 1000;
-      if (away > 5) { this.catchUp(away); this.save(); Loop.last = performance.now(); Loop.acc = 0; }
+      if (away > 5) { this.catchUp(away); this.save(); Loop.last = performance.now(); Loop.acc = 0; AwayUI.check(); }
     } catch (e) { /* ignore */ }
   },
 };
