@@ -35,6 +35,8 @@ const Effects = {
       if (CONTENT.stats['auto.' + a.id]) o['auto.' + a.id] = Sim.stat('auto.' + a.id) * 60;
       a.onTap.forEach((op, i) => { if (op.op === 'burst') o[`burst.${a.id}.${i}`] = Sim.burstSize(op); });
     }
+    for (const c of STAFF_CATS) o['staff.' + c] = Sim.staffRate(c);
+    o.churn = Sim.stat('crash.churnRate');
     for (const k in CONTENT.stats) if (CONTENT.stats[k].unit === 'flag') o['flag.' + k] = Sim.stat(k);
     // Sliders: visitors/s and cost with the slider turned all the way up (so ad upgrades show a number while ads are off)
     for (const d of SLIDERS) if (d.costPerSec > 0) Sim.withSlider(d.id, d.max, () => {
@@ -89,7 +91,12 @@ const Effects = {
     }
     for (const a of TAPS) {
       if (changed('cd.' + a.id)) lines.push(`${Sim.tapName(a)}: ${fmtNum(after['cd.' + a.id])}s cooldown (was ${fmtNum(before['cd.' + a.id])}s)`);
-      if (('auto.' + a.id) in after && changed('auto.' + a.id)) lines.push(`${fmtDelta(delta('auto.' + a.id))}/min ${Sim.tapName(a).toLowerCase()}, automatic`);
+      if (('auto.' + a.id) in after && changed('auto.' + a.id)) {
+        // A timed tap: staff tapping it once per duration keep it on, faster gains nothing
+        const mod = a.onTap.find(op => op.op === 'mod'), on = k => mod && k['auto.' + a.id] / 60 * mod.duration >= 1;
+        if (!mod) lines.push(`${fmtDelta(delta('auto.' + a.id))}/min ${Sim.tapName(a).toLowerCase()}, automatic`);
+        else if (on(after) && !on(before)) lines.push(`${Sim.tapName(a)}: always on`);
+      }
       a.onTap.forEach((op, i) => { const k = `burst.${a.id}.${i}`; if (op.op === 'burst' && changed(k)) lines.push(`${Sim.tapName(a)}: ${fmtDelta(delta(k))} visitors/s`); });
     }
     for (const d of SLIDERS) if (('slider.' + d.id) in after) {
@@ -97,12 +104,25 @@ const Effects = {
       if (off && !changed('visitors') && changed('slider.' + d.id)) lines.push(`${d.name}: ${fmtDelta(delta('slider.' + d.id))} visitors/s when on`);
       if (changed('slidercost.' + d.id)) lines.push(`${fmtDelta(delta('slidercost.' + d.id), fmtMoney)}/s ${d.name.toLowerCase()} cost${off ? ' when on' : ''}`);
     }
+    for (const c of STAFF_CATS) if (changed('staff.' + c) && after['staff.' + c] > 0) lines.push(`A free ${c} upgrade level every ${fmtDuration(1 / after['staff.' + c])}`);
+    if (changed('churn') && before.churn > 0) lines.push(`${fmtDelta(Math.round((after.churn / before.churn - 1) * 100))}% customers lost in long outages`);
     for (const k in CONTENT.stats) if (('flag.' + k) in after && changed('flag.' + k) && after['flag.' + k] > 0) lines.push(CONTENT.stats[k].desc.replace(/^1 = /, ''));
     return { lines, fixes, upkeep: upkeep1 - upkeep0 };
   },
 };
 
 const CARD_REFRESH_MS = 250;
+
+/** Upgrade tabs (designdoc Module 7 tab bar): which content categories each shows. */
+const UPGRADE_TABS = [
+  { id: 'build',  name: 'Build',  cats: ['compute', 'network', 'data'] },
+  { id: 'code',   name: 'Code',   cats: ['code'] },
+  { id: 'grow',   name: 'Grow',   cats: ['growth'] },
+  { id: 'secure', name: 'Secure', cats: ['reliability'] },
+  { id: 'team',   name: 'Team',   cats: ['team'], note: 'Hires do your taps and level upgrades for you. Salaries count as upkeep.' },
+];
+/** The tab a row shows in (unknown categories land in the first tab). */
+const tabOf = d => (UPGRADE_TABS.find(t => t.cats.includes(d.cat)) || UPGRADE_TABS[0]).id;
 
 /** Compact wait for a button: 60s -> '1m', [900, 2700] -> '15-45m', [3600, 10800] -> '1-3h'. */
 function fmtSpan(lo, hi) {
@@ -117,6 +137,7 @@ const lowerFirst = t => /^[A-Z][A-Z]/.test(t) ? t : t.charAt(0).toLowerCase() + 
 const UI = {
   el: {},
   cardsAt: 0,
+  tab: UPGRADE_TABS[0].id,
 
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
@@ -171,17 +192,30 @@ const UI = {
 
     this.initHosting();
 
+    // Tab bar over the upgrade cards: a dot marks a tab with something to buy (amber: it fixes the bottleneck)
+    this.el.tabBtns = {};
+    this.el.tabNote = $('tab-note');
+    for (const t of UPGRADE_TABS) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'tab'; b.setAttribute('role', 'tab');
+      b.innerHTML = '<span></span><i class="tab-dot"></i>';
+      b.firstChild.textContent = t.name;
+      b.addEventListener('click', () => { this.tab = t.id; this.cardsAt = 0; this.renderCards(); $('tabs').scrollIntoView({ block: 'nearest' }); });
+      $('tabs').appendChild(b);
+      this.el.tabBtns[t.id] = { btn: b, dot: b.querySelector('.tab-dot') };
+    }
+
     this.el.upgradeRows = {};
     for (const d of OWNABLE) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'upgrade';
-      btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div><div class="upgrade-desc"></div><div class="tag"></div></div><div class="upgrade-cost"></div>`;
+      btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div><div class="upgrade-desc"></div><div class="upgrade-status"></div><div class="tag"></div></div><div class="upgrade-cost"></div>`;
       btn.addEventListener('click', () => { if (Sim.buy(d.id)) this.cardsAt = 0; });
       this.el.upgrades.appendChild(btn);
       this.el.upgradeRows[d.id] = {
         btn, name: btn.querySelector('.upgrade-name'), effect: btn.querySelector('.upgrade-effect'),
-        desc: btn.querySelector('.upgrade-desc'), tag: btn.querySelector('.tag'), cost: btn.querySelector('.upgrade-cost'),
+        desc: btn.querySelector('.upgrade-desc'), status: btn.querySelector('.upgrade-status'), tag: btn.querySelector('.tag'), cost: btn.querySelector('.upgrade-cost'),
       };
     }
   },
@@ -429,7 +463,8 @@ const UI = {
     for (const a of CONTENT.upgrades) {
       const r = this.el.actionBtns[a.id];
       if (!r) continue;
-      r.btn.hidden = !Sim.available(a);
+      // A timed tap that staff keep running leaves the bar: nothing left to tap (the Team card says so)
+      r.btn.hidden = !Sim.available(a) || (a.kind === 'tap' && Sim.alwaysOn(a));
       if (!r.btn.hidden) shownActions++;
       if (a.kind === 'slider') { this.renderSlider(a, r); continue; }
       const cd = state.cooldowns[a.id];
@@ -449,6 +484,8 @@ const UI = {
         r.btn.classList.toggle('on', left > 0);
         r.desc.textContent = left > 0 ? `Running · ${Math.ceil(left)}s left` : a.desc;
       }
+      const auto = Sim.autoRate(a);
+      if (auto > 0 && !r.btn.hidden) r.desc.textContent += ` · staff ${fmtNum(auto * 60)}/min`;
     }
     // Many levers by era 3: three to a row so the thumb zone stays short
     this.el.actions.classList.toggle('dense', shownActions > 6);
@@ -569,12 +606,31 @@ const UI = {
     return null;
   },
 
+  /** What a hire is doing now, e.g. 'Now: write a post 4/min' (empty when not hired or not a hire). */
+  staffStatus(d) {
+    if (d.cat !== 'team' || !Sim.lvl(d.id)) return '';
+    const parts = [];
+    for (const m of d.effects || []) {
+      if (m.stat.startsWith('auto.')) {
+        const a = Sim.action(m.stat.slice(5));
+        parts.push(Sim.alwaysOn(a) ? `${Sim.tapName(a).toLowerCase()} always on` : `${Sim.tapName(a).toLowerCase()} ${fmtNum(Sim.autoRate(a) * 60)}/min`);
+      } else if (m.stat.startsWith('staff.levels.')) {
+        const cat = m.stat.slice('staff.levels.'.length), t = Sim.staffTarget(cat);
+        parts.push(t ? `${t.name} Lv ${Sim.lvl(t.id) + 1} in ${fmtDuration(Sim.staffEta(cat))}` : `no ${cat} upgrade to level`);
+      }
+    }
+    return parts.length ? 'Now: ' + parts.join(' · ') : '';
+  },
+
   renderCards() {
     const bottleneck = this.currentBottleneck();
+    const tabs = Object.fromEntries(UPGRADE_TABS.map(t => [t.id, { shown: false, buy: false, fix: false }]));
     for (const d of OWNABLE) {
       const r = this.el.upgradeRows[d.id];
-      r.btn.hidden = !Sim.available(d);
-      if (r.btn.hidden) continue;
+      const tab = tabs[tabOf(d)];
+      if (!Sim.available(d)) { r.btn.hidden = true; continue; }
+      tab.shown = true;
+      r.btn.hidden = tabOf(d) !== this.tab;
       const n = Sim.lvl(d.id), max = Sim.maxLevel(d);
       const maxed = Sim.maxed(d.id);
       const lockedEra = Sim.lockedUntil(d);
@@ -613,6 +669,21 @@ const UI = {
       r.cost.textContent = maxed ? (d.kind === 'oneoff' ? 'OWNED' : 'MAX') : lockedEra ? `Era ${lockedEra}`
         : unmet ? `Needs ${unmet.upgrade ? Sim.def(unmet.upgrade).name : unmet.metric || unmet.stat}` : fmtMoney(cost);
       r.btn.disabled = this.cardDisabled(d);
+      const status = this.staffStatus(d);
+      r.status.textContent = status;
+      r.status.hidden = !status;
+      if (!r.btn.disabled) { tab.buy = true; if (fixes) tab.fix = true; }
     }
+    for (const t of UPGRADE_TABS) {
+      const b = this.el.tabBtns[t.id], s = tabs[t.id];
+      b.btn.hidden = !s.shown;
+      b.btn.classList.toggle('on', t.id === this.tab);
+      b.btn.setAttribute('aria-selected', t.id === this.tab);
+      b.dot.hidden = !s.buy || t.id === this.tab;
+      b.dot.classList.toggle('fix', s.fix);
+    }
+    const note = UPGRADE_TABS.find(t => t.id === this.tab).note;
+    this.el.tabNote.textContent = note || '';
+    this.el.tabNote.hidden = !note;
   },
 };

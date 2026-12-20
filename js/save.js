@@ -24,6 +24,8 @@ const Save = {
     s.cooldowns = Object.assign(newState().cooldowns, saved.cooldowns);
     s.autoTimers = Object.assign(newState().autoTimers, saved.autoTimers);
     s.sliders = Object.assign(newState().sliders, saved.sliders);
+    s.staff = newState().staff;
+    for (const c in s.staff) { const v = saved.staff?.[c]; if (typeof v === 'number' && v >= 0 && v <= 1) s.staff[c] = v; }
     // Saves from before the content schema (v0.4): ads toggle and writer timer had their own fields
     if ('adsOn' in saved) { if (saved.adsOn && 'ads' in s.sliders) s.sliders.ads = 1; delete s.adsOn; }
     if ('writerTimer' in saved) { s.autoTimers.write = saved.writerTimer || 0; delete s.writerTimer; }
