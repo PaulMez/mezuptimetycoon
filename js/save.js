@@ -1,0 +1,151 @@
+'use strict';
+
+/* ============================================================
+   SAVE SYSTEM — localStorage, versioned, export/import, offline catch-up
+   ============================================================ */
+const Save = {
+  /** Wrap state for storage. */
+  pack() {
+    return JSON.stringify({ saveVersion: SAVE_VERSION, gameVersion: VERSION, savedAt: Date.now(), state });
+  },
+
+  /** Upgrade an older save object in place to SAVE_VERSION. */
+  migrate(data) {
+    // if (data.saveVersion < 2) { ...convert...; data.saveVersion = 2; }
+    if (data.saveVersion > SAVE_VERSION) throw new Error('Save is from a newer version of the game');
+    return data;
+  },
+
+  /** Merge saved state onto a fresh state so newly added fields/upgrades get defaults. */
+  hydrate(saved) {
+    const fresh = newState();
+    const s = Object.assign(fresh, saved);
+    s.upgrades = Object.assign(newState().upgrades, saved.upgrades);
+    s.cooldowns = Object.assign(newState().cooldowns, saved.cooldowns);
+    s.autoTimers = Object.assign(newState().autoTimers, saved.autoTimers);
+    s.sliders = Object.assign(newState().sliders, saved.sliders);
+    // Saves from before the content schema (v0.4): ads toggle and writer timer had their own fields
+    if ('adsOn' in saved) { if (saved.adsOn && 'ads' in s.sliders) s.sliders.ads = 1; delete s.adsOn; }
+    if ('writerTimer' in saved) { s.autoTimers.write = saved.writerTimer || 0; delete s.writerTimer; }
+    // Drop removed content
+    for (const id in s.upgrades) {
+      const d = Sim.def(id);
+      if (!d || !OWNABLE.includes(d)) delete s.upgrades[id];
+      else s.upgrades[id] = Math.min(s.upgrades[id], Sim.maxLevel(d));
+    }
+    for (const id in s.sliders) if (!ROW[id] || ROW[id].kind !== 'slider') delete s.sliders[id];
+    for (const id in s.cooldowns) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.cooldowns[id];
+    for (const id in s.autoTimers) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.autoTimers[id];
+    if (!Sim.era(s.era)) s.era = 1;
+    if (!Array.isArray(s.boosts)) s.boosts = [];
+    // Saves from before task-06: boosts had no channel; take it from the tap that made them
+    for (const b of s.boosts) if (!CHANNELS.includes(b.channel)) {
+      const burst = ROW[b.source]?.onTap?.find(op => op.op === 'burst');
+      b.channel = burst?.channel || 'direct';
+    }
+    if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
+    if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
+    if (!(typeof s.uptime === 'number' && s.uptime >= 0 && s.uptime <= 1)) s.uptime = 1;
+    if (!Array.isArray(s.mods)) s.mods = [];
+    s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
+    s.startup = Startup.clean(s.startup);
+    Sim.dirty();
+    return s;
+  },
+
+  /** Parse a packed save string; returns { state, savedAt } or throws. */
+  unpack(json) {
+    const data = this.migrate(JSON.parse(json));
+    if (!data || typeof data.state !== 'object') throw new Error('Not a valid save');
+    return { state: this.hydrate(data.state), savedAt: data.savedAt || Date.now() };
+  },
+
+  save() {
+    try { localStorage.setItem(SAVE_KEY, this.pack()); } catch (e) { console.warn('Save failed', e); }
+  },
+
+  /** Load from localStorage and simulate the time away. */
+  load() {
+    let raw = null;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { /* storage blocked: fall back to host snapshot */ }
+    // The Claude host hands back a snapshot across republish reloads; use it if it is newer
+    const hot = this.hotSave;
+    if (typeof hot === 'string') {
+      const at = (j) => { try { return JSON.parse(j).savedAt || 0; } catch (e) { return -1; } };
+      if (!raw || at(hot) > at(raw)) raw = hot;
+    }
+    if (!raw) return;
+    try {
+      const { state: loaded, savedAt } = this.unpack(raw);
+      state = loaded;
+      this.catchUp((Date.now() - savedAt) / 1000);
+    } catch (e) {
+      console.warn('Could not load save, starting fresh', e);
+    }
+  },
+
+  /** Run the sim for `seconds` of real time away (capped) and report the result. */
+  catchUp(seconds) {
+    if (!(seconds > 1)) return;
+    const capped = Math.min(seconds, OFFLINE_CAP_SECONDS);
+    const ticks = Math.floor(capped * TICK_RATE);
+    const startMoney = state.money;
+    let downAt = null;
+    for (let i = 0; i < ticks; i++) {
+      Sim.tick();
+      if (downAt === null && state.health <= 0) downAt = i / TICK_RATE;
+    }
+    const earned = state.money - startMoney;
+    let msg = `While you were away (${fmtDuration(capped)}${seconds > capped ? ', capped' : ''}): ${earned >= 0 ? '+' : ''}${fmtMoney(earned)}`;
+    if (downAt !== null) msg += `. Site went down after ${fmtDuration(downAt)}. Do maintenance!`;
+    Sim.messages = [];
+    Sim.say(msg);
+  },
+
+  /** Base64 of the packed save, safe for any characters. */
+  exportString() {
+    return btoa(unescape(encodeURIComponent(this.pack())));
+  },
+
+  importString(str) {
+    let json;
+    try { json = decodeURIComponent(escape(atob(str.trim()))); JSON.parse(json); }
+    catch (e) { throw new Error("that doesn't look like an Uptime Tycoon save"); }
+    const { state: loaded } = this.unpack(json); // no offline catch-up for imports
+    state = loaded;
+    this.save();
+  },
+
+  /** Wipe the stored save and start a fresh game. */
+  reset() {
+    try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ }
+    state = newState();
+    Sim.dirty();
+    Sim.messages = [];
+    this.save();
+  },
+
+  init() {
+    this.load();
+    // Skip while hidden: the sim is paused then, and a fresh savedAt would hide the time away from resume()
+    setInterval(() => { if (document.visibilityState !== 'hidden') this.save(); }, SAVE_INTERVAL_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.save();
+      else this.resume();
+    });
+    window.addEventListener('pagehide', () => this.save());
+    window.claude?.hot?.snapshot?.(() => ({ save: this.pack() }));
+  },
+
+  /** Tab came back to the foreground without a reload (phone woke up, app switch). */
+  resume() {
+    let raw;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { return; }
+    if (!raw) return;
+    try {
+      const { savedAt } = JSON.parse(raw);
+      const away = (Date.now() - savedAt) / 1000;
+      if (away > 5) { this.catchUp(away); this.save(); Loop.last = performance.now(); Loop.acc = 0; }
+    } catch (e) { /* ignore */ }
+  },
+};
