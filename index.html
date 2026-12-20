@@ -46,6 +46,44 @@
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
 
+  /* --- browser-bar mock --- */
+  .browserbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .browserbar .dots { color: var(--panel-2); font-size: 10px; letter-spacing: 2px; }
+  .browserbar .url {
+    flex: 1; min-width: 0; padding: 4px 10px; border-radius: 999px; background: var(--bg);
+    font: 12px ui-monospace, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .browserbar .url b { color: var(--text); font-weight: 600; }
+  .browserbar .site { font-size: 12px; font-weight: 700; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* --- startup setup screen --- */
+  #setup {
+    position: fixed; inset: 0; z-index: 10; overflow-y: auto; background: var(--bg);
+    padding: calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 20px);
+  }
+  #setup[hidden] { display: none; }
+  #setup form { max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
+  #setup h2 { margin: 0; font-size: 24px; }
+  #setup .hint { font-size: 13px; color: var(--muted); margin: 0 0 6px; }
+  #setup label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-top: 10px; }
+  #setup .field { display: flex; gap: 8px; }
+  #setup input[type=text] {
+    flex: 1; min-width: 0; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--panel-2); border-radius: 10px;
+    background: var(--panel); color: var(--text); font: inherit; -webkit-user-select: text; user-select: text;
+  }
+  #setup input[type=text]:focus { outline: none; border-color: var(--info); }
+  #setup .small { min-height: var(--tap); padding: 0 12px; border: 1px solid var(--panel-2); border-radius: 10px; background: var(--panel-2); font-size: 14px; }
+  #setup .err { font-size: 12px; color: var(--bad); min-height: 1.2em; }
+  .niche {
+    display: block; padding: 10px 12px; border: 1px solid var(--panel-2); border-radius: 12px;
+    background: var(--panel); text-align: left; cursor: pointer; width: 100%;
+  }
+  .niche.on { border-color: var(--info); }
+  .niche-name { font-weight: 600; }
+  .niche-desc { font-size: 13px; color: var(--muted); }
+  .niche-mods { font-size: 12px; color: var(--info); }
+  #setup .go { margin-top: 14px; border-color: var(--info); background: var(--info); color: var(--bg); }
+
   /* --- status bar --- */
   header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padding: 10px 14px 12px; }
   .stats { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; }
@@ -124,6 +162,11 @@
 <body>
 <div id="app">
   <header>
+    <div class="browserbar">
+      <span class="dots">●●●</span>
+      <div class="url">🔒 https://<b id="url-domain">yoursite.com</b></div>
+      <span class="site" id="site-name"></span>
+    </div>
     <div class="stats">
       <div><div class="stat-label">Cash</div><div class="stat-value big" id="money">$0</div><div class="stat-label" id="income">$0/s</div></div>
       <div><div class="stat-label">Visitors</div><div class="stat-value" id="visitors">0/s</div><div class="stat-label" id="dropped"></div></div>
@@ -148,6 +191,28 @@
     <button id="save-btn" class="foot-btn" type="button">Save</button>
     <button id="version" type="button"></button>
   </footer>
+</div>
+
+<div id="setup" hidden>
+  <form id="setup-form" autocomplete="off" novalidate>
+    <h2>Start your startup</h2>
+    <p class="hint">Every empire starts as a tiny blog on cheap shared hosting. Give it a name.</p>
+
+    <label for="setup-name">Startup name</label>
+    <div class="field">
+      <input type="text" id="setup-name" maxlength="24" placeholder="Byte Bakery" enterkeyhint="next">
+      <button type="button" class="small" id="setup-shuffle" aria-label="Suggest a name">🎲</button>
+    </div>
+
+    <label for="setup-domain">Domain</label>
+    <div class="field"><input type="text" id="setup-domain" maxlength="40" placeholder="bytebakery.com" autocapitalize="off" spellcheck="false" inputmode="url" enterkeyhint="done"></div>
+    <div class="err" id="setup-err"></div>
+
+    <label>What does your blog cover?</label>
+    <div id="setup-niches" style="display:flex;flex-direction:column;gap:8px"></div>
+
+    <button type="submit" class="wide go">Launch site</button>
+  </form>
 </div>
 
 <dialog id="save-dialog">
@@ -185,7 +250,7 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
@@ -228,6 +293,21 @@ const CONTENT = {
     { id: 'autoupdate',name: 'Auto-updates',          baseCost: 40,  growth: 1.35, effect: 'decay',     amount: 0.2,  unit: '-20% health decay', max: 4 },
     { id: 'writer',    name: 'Freelance writer',      baseCost: 100, growth: 1.25, effect: 'writer',    amount: 1,    unit: 'Writes a post every 30s (each level)' },
   ],
+
+  // Era 1 niche variants, picked on the startup setup screen (designdoc Module 3 "business variants", Module 7).
+  //   post: what one piece of content is called (flavour text)
+  //   mods: multipliers on base numbers; leave one out for x1
+  //     organic: search traffic · revenue: $ per visitor · social: share bursts · signup: newsletter signups
+  niches: [
+    { id: 'baking', name: 'Baking blog', post: 'recipe',   desc: 'Recipe hunters find you through search.',   mods: { organic: 1.15, revenue: 0.9 } },
+    { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Fewer readers, but advertisers pay more.',  mods: { organic: 0.9,  revenue: 1.2 } },
+    { id: 'travel', name: 'Travel blog', post: 'story',    desc: 'Photos that get shared everywhere.',        mods: { social: 1.4,   organic: 0.9 } },
+    { id: 'gaming', name: 'Gaming blog', post: 'review',   desc: 'A loyal crowd that signs up for news.',     mods: { signup: 1.5,   revenue: 0.9 } },
+  ],
+  // Name ideas for the 🎲 button on the setup screen
+  startupNames: ['Byte Bakery', 'Pixel Pantry', 'Cloud Nine Notes', 'Tiny Tabs', 'Ping Pong Press', 'Null Pointer',
+                 'Cache Cow', 'Lazy Loader', 'Hello Wurst', 'Root Beer Daily', 'Packet Picnic', 'Snack Overflow'],
+  domainSuffix: '.com', // added when the player types a domain without one
 
   // Nine eras (designdoc Module 3). Gates, revenue models and unlocks come with the era system.
   eras: [
@@ -276,6 +356,7 @@ function newState() {
     writerTimer: 0,
     era: 1,
     simTime: 0,
+    startup: null, // { name, domain, niche } from the setup screen; null until the player sets up a run
   };
 }
 let state = newState();
@@ -297,6 +378,10 @@ const Sim = {
     for (const u of CONTENT.upgrades) if (u.effect === effect) b += state.upgrades[u.id] * u.amount;
     return b;
   },
+
+  /** The run's niche variant (first one as a fallback before setup). */
+  niche() { return CONTENT.niches.find(n => n.id === state.startup?.niche) || CONTENT.niches[0]; },
+  nicheMod(key) { return this.niche().mods?.[key] ?? 1; },
 
   say(text) { this.messages.push(text); if (this.messages.length > 1) this.messages.shift(); },
 
@@ -335,11 +420,11 @@ const Sim = {
   },
 
   /* --- derived numbers --- */
-  organic()   { const b = CONTENT.base; return (b.organic + state.posts * b.perPost) * (1 + this.bonus('seo')); },
+  organic()   { const b = CONTENT.base; return (b.organic + state.posts * b.perPost) * (1 + this.bonus('seo')) * this.nicheMod('organic'); },
   capacity()  { return (CONTENT.base.bandwidth + this.bonus('bandwidth')) * (0.4 + 0.6 * state.health / 100); },
-  revenuePerVisitor() { return CONTENT.base.revenuePerVisitor * (1 + this.bonus('revenue')); },
+  revenuePerVisitor() { return CONTENT.base.revenuePerVisitor * (1 + this.bonus('revenue')) * this.nicheMod('revenue'); },
   adVisitors() { return this.action('ads').visitors * (1 + this.bonus('adEff')); },
-  shareBurst() { return Math.max(3, this.organic() * 2) * (1 + this.bonus('social')); },
+  shareBurst() { return Math.max(3, this.organic() * 2) * (1 + this.bonus('social')) * this.nicheMod('social'); },
   newsletterBurst() { return state.subscribers * 0.1; },
 
   /* --- actions --- */
@@ -422,7 +507,7 @@ const Sim = {
 
     // Revenue and newsletter growth
     const revenue = served * this.revenuePerVisitor();
-    state.subscribers += served * CONTENT.base.signupRate * (1 + this.bonus('signup')) * dt;
+    state.subscribers += served * CONTENT.base.signupRate * (1 + this.bonus('signup')) * this.nicheMod('signup') * dt;
 
     state.money += revenue * dt - adSpend;
     state.totalEarned += revenue * dt;
@@ -460,6 +545,7 @@ const Save = {
     for (const id in s.upgrades) if (!Sim.def(id)) delete s.upgrades[id]; // removed content
     if (!Sim.era(s.era)) s.era = 1;
     if (!Array.isArray(s.boosts)) s.boosts = [];
+    s.startup = Startup.clean(s.startup);
     return s;
   },
 
@@ -598,7 +684,7 @@ const UI = {
 
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-text', 'load-bar',
-                      'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version']) this.el[id] = $(id);
+                      'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name']) this.el[id] = $(id);
     this.el.version.textContent = 'v' + VERSION;
 
     this.el.actionBtns = {};
@@ -611,7 +697,7 @@ const UI = {
       btn.querySelector('.a-desc').textContent = a.desc;
       btn.addEventListener('click', () => Sim.doAction(a.id));
       this.el.actions.appendChild(btn);
-      this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), desc: btn.querySelector('.a-desc') };
+      this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), name: btn.querySelector('.a-name'), desc: btn.querySelector('.a-desc') };
     }
 
     this.el.upgradeRows = {};
@@ -627,6 +713,15 @@ const UI = {
         effect: btn.querySelector('.upgrade-effect'), cost: btn.querySelector('.upgrade-cost'),
       };
     }
+  },
+
+  /** Show the run's name, domain and niche wording. Call after setup, load, import or reset. */
+  applyStartup() {
+    const st = state.startup;
+    this.el['url-domain'].textContent = st ? st.domain : 'yoursite.com';
+    this.el['site-name'].textContent = st ? st.name : '';
+    document.title = st ? `${st.name} · Uptime Tycoon` : 'Uptime Tycoon';
+    this.el.actionBtns.write.name.textContent = `Write a ${Sim.niche().post}`;
   },
 
   render() {
@@ -658,7 +753,7 @@ const UI = {
     this.el['health-bar'].style.width = state.health + '%';
     this.el['health-bar'].style.background = state.health < 25 ? 'var(--bad)' : state.health < 50 ? 'var(--warn)' : 'var(--good)';
 
-    this.el.log.textContent = Sim.messages[Sim.messages.length - 1] || 'Your blog is live. Grow it!';
+    this.el.log.textContent = Sim.messages[Sim.messages.length - 1] || `${state.startup?.name || 'Your blog'} is live. Grow it!`;
 
     // Actions
     for (const a of CONTENT.actions) {
@@ -707,7 +802,7 @@ const Loop = {
   frame(now) {
     const elapsed = Math.min((now - this.last) / 1000, 1);
     this.last = now;
-    this.acc += elapsed * Sim.speed;
+    this.acc += SetupUI.open ? 0 : elapsed * Sim.speed; // the run starts once setup is done
     let ticks = 0;
     while (this.acc >= TICK_DT && ticks < MAX_TICKS_PER_FRAME) { Sim.tick(); this.acc -= TICK_DT; ticks++; }
     if (ticks === MAX_TICKS_PER_FRAME) this.acc = 0;
@@ -728,6 +823,111 @@ function confirmTap(btn, armedLabel) {
   return false;
 }
 
+/* ============================================================
+   STARTUP SETUP — name, domain and niche at the start of a run
+   ============================================================ */
+const Startup = {
+  /** "Byte Bakery!" -> "bytebakery" */
+  slug(name) {
+    return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  },
+  suggestDomain(name) { const s = this.slug(name); return s ? s + CONTENT.domainSuffix : ''; },
+
+  /** Tidy a typed domain; returns '' if it can't be made valid. */
+  normalizeDomain(raw) {
+    let d = String(raw || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[\/?#].*$/, '');
+    if (d && !d.includes('.')) d += CONTENT.domainSuffix;
+    const labels = d.split('.');
+    const ok = d.length <= 63 && labels.length >= 2 && labels.every(l => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l)) && /^[a-z]{2,}$/.test(labels[labels.length - 1]);
+    return ok ? d : '';
+  },
+
+  /** Validate a saved startup object; null if it's missing or unusable. */
+  clean(st) {
+    if (!st || typeof st !== 'object') return null;
+    const name = String(st.name || '').trim().slice(0, 24);
+    const domain = this.normalizeDomain(st.domain);
+    if (!name || !domain) return null;
+    const niche = CONTENT.niches.some(n => n.id === st.niche) ? st.niche : CONTENT.niches[0].id;
+    return { name, domain, niche };
+  },
+};
+
+const SetupUI = {
+  open: false,
+  niche: null,
+  domainEdited: false,
+
+  init() {
+    const name = $('setup-name'), domain = $('setup-domain');
+    this.nicheBtns = CONTENT.niches.map(n => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'niche';
+      b.innerHTML = '<div class="niche-name"></div><div class="niche-desc"></div><div class="niche-mods"></div>';
+      b.querySelector('.niche-name').textContent = n.name;
+      b.querySelector('.niche-desc').textContent = n.desc;
+      b.querySelector('.niche-mods').textContent = this.describeMods(n.mods);
+      b.addEventListener('click', () => this.pick(n.id));
+      $('setup-niches').appendChild(b);
+      b.dataset.niche = n.id;
+      return b;
+    });
+    name.addEventListener('input', () => { if (!this.domainEdited) domain.value = Startup.suggestDomain(name.value); this.err(''); });
+    domain.addEventListener('input', () => { this.domainEdited = domain.value.trim() !== ''; this.err(''); });
+    $('setup-shuffle').addEventListener('click', () => {
+      const pool = CONTENT.startupNames.filter(n => n !== name.value);
+      name.value = pool[Math.floor(Math.random() * pool.length)];
+      this.domainEdited = false;
+      domain.value = Startup.suggestDomain(name.value);
+      this.err('');
+    });
+    $('setup-form').addEventListener('submit', (e) => { e.preventDefault(); this.submit(); });
+  },
+
+  describeMods(mods = {}) {
+    const words = { organic: 'search traffic', revenue: '$ per visitor', social: 'share bursts', signup: 'signups' };
+    return Object.entries(mods).map(([k, v]) => `${v >= 1 ? '+' : '-'}${Math.round(Math.abs(v - 1) * 100)}% ${words[k] || k}`).join(' · ');
+  },
+
+  pick(id) {
+    this.niche = id;
+    for (const b of this.nicheBtns) b.classList.toggle('on', b.dataset.niche === id);
+  },
+
+  err(text) { $('setup-err').textContent = text; },
+
+  show() {
+    const st = state.startup;
+    $('setup-name').value = st?.name || '';
+    $('setup-domain').value = st?.domain || '';
+    this.domainEdited = !!st;
+    this.pick(st?.niche || CONTENT.niches[0].id);
+    this.err('');
+    this.open = true;
+    $('setup').hidden = false;
+  },
+
+  submit() {
+    const name = $('setup-name').value.trim().replace(/\s+/g, ' ');
+    if (!name) { this.err('Give your startup a name.'); $('setup-name').focus(); return; }
+    const domain = Startup.normalizeDomain($('setup-domain').value || Startup.suggestDomain(name));
+    if (!domain) { this.err('Domains use letters, numbers and hyphens, like bytebakery.com'); $('setup-domain').focus(); return; }
+    state.startup = { name: name.slice(0, 24), domain, niche: this.niche || CONTENT.niches[0].id };
+    this.open = false;
+    $('setup').hidden = true;
+    document.activeElement?.blur?.();
+    Loop.last = performance.now(); Loop.acc = 0;
+    UI.applyStartup();
+    Sim.messages = [];
+    Sim.say(`${state.startup.name} is live at ${domain}. Write your first ${Sim.niche().post}!`);
+    Sim.tick();
+    Save.save();
+  },
+
+  /** Ask for setup if this run doesn't have one yet (new game, reset, or a save from before setup existed). */
+  check() { if (!state.startup) this.show(); },
+};
+
 const SaveUI = {
   init() {
     const dlg = $('save-dialog'), text = $('save-text'), msg = $('save-msg');
@@ -747,7 +947,7 @@ const SaveUI = {
     $('import-btn').addEventListener('click', () => {
       if (!text.value.trim()) { show('Paste a save first.'); return; }
       if (!confirmTap($('import-btn'), 'Tap again to replace game')) return;
-      try { Save.importString(text.value); Sim.messages = []; Sim.say('Save imported.'); Sim.tick(); dlg.close(); }
+      try { Save.importString(text.value); Sim.messages = []; Sim.say('Save imported.'); Sim.tick(); UI.applyStartup(); dlg.close(); SetupUI.check(); }
       catch (e) { show('That save could not be read: ' + e.message); }
     });
     $('close-save').addEventListener('click', () => dlg.close());
@@ -798,7 +998,9 @@ const DebugUI = {
       Sim.speed = 1;
       Sim.say('Save reset.');
       Sim.tick();
+      UI.applyStartup();
       dlg.close();
+      SetupUI.check();
     });
     $('close-debug').addEventListener('click', () => dlg.close());
   },
@@ -819,7 +1021,10 @@ function boot(data) {
   UI.init();
   SaveUI.init();
   DebugUI.init();
+  SetupUI.init();
+  UI.applyStartup();
   Sim.tick();
+  SetupUI.check();
   Loop.start();
 }
 // On the Claude host, wait for any snapshot carried across a republish before loading
