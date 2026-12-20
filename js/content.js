@@ -106,6 +106,7 @@ const CONTENT = {
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
     'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
+    'uptime.window':      { base: 86400, unit: 's',         desc: 'Uptime % is a rolling average over about this long' },
     // Money
     // revenue/s = served/s x conversion x value (designdoc Module 2)
     'revenue.conversion': { base: 0.5,  unit: 'share',      desc: 'Share of served visitors who convert (era 1: see an ad)' },
@@ -134,7 +135,7 @@ const CONTENT = {
 
   upgrades: [
     // --- Tap actions and sliders: the levers on the action bar ---
-    { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a post', desc: '+permanent search traffic',
+    { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a blog post', desc: '+permanent search traffic',
       cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
     { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
       cooldown: 25, onTap: [{ op: 'burst', channel: 'referral', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
@@ -315,7 +316,7 @@ const METRIC_INFO = {
   revenuePerMonth: { label: 'revenue a month',   fmt: 'money', measured: true },
   activeSellers:   { label: 'active sellers',    fmt: 'count' },
   mrr:             { label: 'MRR',               fmt: 'money' },
-  uptime:          { label: 'uptime',            fmt: 'pct' },
+  uptime:          { label: 'uptime',            fmt: 'pct', measured: true },
   merchants:       { label: 'merchants',         fmt: 'count' },
   valuation:       { label: 'IPO valuation',     fmt: 'money' },
   storageLoad:     { label: 'storage used',      fmt: 'pct', measured: true },

@@ -21,11 +21,14 @@
     <div class="stats">
       <div><div class="stat-label">Cash</div><div class="stat-value big" id="money">$0</div><div class="stat-label" id="income">$0/s</div></div>
       <div><div class="stat-label">Visitors</div><div class="stat-value" id="visitors">0/s</div><div class="stat-label" id="dropped"></div></div>
-      <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div><div class="stat-label" id="subs">0 subs</div></div>
+      <div><div class="stat-label">Uptime</div><div class="stat-value" id="uptime">100%</div></div>
+      <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div></div>
     </div>
+    <div class="substats" id="subs">0 subs</div>
     <div class="meter">
-      <div class="meter-row"><span id="load-label">Bandwidth load</span><span id="load-text">0%</span></div>
+      <div class="meter-row"><span id="load-label">Bottleneck</span><span id="load-text">0%</span></div>
       <div class="bar"><div id="load-bar"></div></div>
+      <div class="chips" id="chips"></div>
     </div>
     <div class="meter">
       <div class="meter-row"><span>Site health</span><span id="health-text">100%</span></div>
