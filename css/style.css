@@ -186,3 +186,18 @@ dialog .row { display: flex; gap: 8px; }
 #debug-dialog { max-height: 90vh; overflow-y: auto; }
 #debug-info { white-space: pre-line; }
 #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }
+
+/* --- outage banner and 'while you were away' summary (task-10) --- */
+.outage { margin: 6px 0 0; padding: 6px 10px; border: 1px solid var(--bad); border-radius: 10px; color: var(--bad); font-size: 12px; line-height: 1.35; }
+.outage.churning { background: rgba(255, 80, 80, .12); animation: outage-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes outage-pulse { from { opacity: 1; } to { opacity: .7; } }
+#away-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.away-row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.away-row span { color: var(--muted); }
+.away-row b { text-align: right; }
+.away-crash { margin: 8px 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--panel-2); font-size: 13px; }
+.away-crash.crashed { border-color: var(--bad); }
+.away-crash.clean { border-color: var(--good); }
+.away-crash p { margin: 4px 0; }
+.away-cause { font-weight: 700; color: var(--bad); }
+.away-fix { font-weight: 700; }

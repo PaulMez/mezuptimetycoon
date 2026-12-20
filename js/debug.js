@@ -38,6 +38,12 @@ const DebugUI = {
     if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';
     for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
 
+    for (const sec of DEBUG.away) button('debug-away', fmtDuration(sec), () => {
+      dlg.close();
+      Save.catchUp(sec);
+      AwayUI.check();
+    });
+
     $('debug-reset').addEventListener('click', () => {
       if (!confirmTap($('debug-reset'), 'Tap again to delete save')) return;
       Save.reset();
@@ -65,6 +71,10 @@ const DebugUI = {
         + ` · day: ${fmtNum(Sim.metric('visitorsPerDay'))} visitors, ${fmtMoney(Sim.windowSum('revenue'))}`);
       lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
     }
+    const o = state.outage;
+    lines.push(`Decay: audience x${state.audience.toFixed(2)} · tech debt +${Math.round(state.techDebt * 100)}% req · disk ${pct(Sim.metric('storageLoad'))}`
+      + ` · offline cap ${fmtDuration(Sim.offlineCap())} · grace ${fmtDuration(Sim.stat('crash.grace'))}`
+      + (o ? ` · DOWN ${fmtDuration(o.t)} (${o.cause}), kept ${pct(o.kept)}` : ''));
     const evs = state.events.map(x => `${x.id} ${x.phase}${x.left != null ? ' ' + fmtDuration(x.left) : ''}`);
     const clocks = Object.entries(state.eventTimers).map(([id, t]) => `${id} in ${fmtDuration(Math.max(0, t - state.simTime))}`);
     lines.push(`Events: ${evs.join(', ') || 'none'} · clocks: ${clocks.join(', ') || 'none'}`);

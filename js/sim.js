@@ -48,6 +48,8 @@ const Sim = {
     for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
     for (const ev of state.events) if (ev.phase === 'active') for (const m of ev.effects) apply(m, 1);
     if (state.startup) for (const m of this.niche().effects || []) apply(m, 1);
+    // Tech debt: every post since the last refactor adds requests per visitor
+    if (state.techDebt > 0) apply({ stat: 'perVisitor.compute', op: 'pct', value: state.techDebt }, 1);
 
     const out = {};
     for (const [k, s] of Object.entries(CONTENT.stats)) {
@@ -164,14 +166,15 @@ const Sim = {
     if (state.money < cost) return false;
     state.money -= cost;
     state.upgrades[id] += 1;
+    for (const op of d.onBuy || []) state[op.target] = op.value;
     this.dirty();
     return true;
   },
 
   /* --- derived numbers --- */
-  /** Search traffic before reputation (also sizes share bursts). */
+  /** Search traffic before reputation (also sizes share bursts). The audience grows while the site is up. */
   searchTraffic() {
-    return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult');
+    return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult') * state.audience;
   },
   /** Organic/referral multiplier from reputation. */
   reputationMult() {
@@ -258,6 +261,8 @@ const Sim = {
     for (const op of a.onTap) {
       if (op.op === 'gain') {
         state[op.target] = Math.min(op.max ?? Infinity, state[op.target] + op.value);
+        // Each post is a feature release: tech debt builds until a refactor clears it
+        if (op.target === 'posts') { state.techDebt = Math.min(this.stat('techDebt.max'), state.techDebt + this.stat('techDebt.perPost') * op.value); this.dirty(); }
       } else if (op.op === 'burst') {
         const v = this.burstSize(op);
         state.boosts.push({ source: a.id, channel: op.channel, visitors: v, remaining: op.duration });
@@ -265,6 +270,93 @@ const Sim = {
       }
     }
     return true;
+  },
+
+  /* --- crashes (designdoc Module 5): two stages ---
+     Within the grace period the site is down, main revenue pauses and reputation drains, but
+     one fix brings everything back. Past it customers leave for good (subscribers, the search
+     audience), at most crash.maxLoss of them per outage. */
+  /** Why the site is down: the event that took it down, or health. */
+  crashCause() {
+    const ev = state.events.find(x => x.phase === 'active' && x.effects.some(m => m.stat === 'site.up' && m.op === 'mult' && m.value <= 0));
+    if (ev) return this.event(ev.id).name;
+    if (state.health <= 0) return 'Site health hit 0% (no maintenance)';
+    return 'The site went down';
+  },
+  /** What fixes the outage now, as a short hint. */
+  crashFix() {
+    const ev = state.events.find(x => x.phase === 'active' && x.effects.some(m => m.stat === 'site.up' && m.op === 'mult' && m.value <= 0));
+    const r = ev && this.event(ev.id).responses?.find(x => x.endsEvent);
+    if (r) return `Tap ${r.name}`;
+    if (state.health <= 0) return 'Tap Do maintenance';
+    return 'Fix the site';
+  },
+  /** Grace period left in the current outage (s), or null when the site is up. */
+  graceLeft() { return state.outage ? Math.max(0, this.stat('crash.grace') - state.outage.t) : null; },
+  /** Longest time away the offline catch-up simulates. */
+  offlineCap() { return Math.min(OFFLINE_CAP_MAX, this.stat('offline.cap')); },
+
+  /** Track the outage clock for dt seconds of the site being down (or up). Works for any dt (offline fast-forward). */
+  updateOutage(down, dt) {
+    const o = state.outage;
+    if (!down) {
+      if (!o) return;
+      state.outage = null;
+      const lost = o.lostSubs >= 1 ? `, ${fmtNum(Math.floor(o.lostSubs))} subscribers left for good` : '';
+      this.say(`✅ Back up after ${fmtDuration(o.t)}${lost}`);
+      return;
+    }
+    const grace = this.stat('crash.grace');
+    if (!o) {
+      state.outage = { t: 0, cause: this.crashCause(), kept: 1, lostSubs: 0, lostAudience: 0 };
+      this.say(`🔴 Site is DOWN: ${state.outage.cause}. ${this.crashFix()}! Customers leave after ${fmtDuration(grace)}`);
+      return;
+    }
+    const before = o.t;
+    o.t += dt;
+    if (before < grace && o.t >= grace) this.say(`🔴 Down for ${fmtDuration(grace)}: customers are leaving! ${this.crashFix()}!`);
+    const past = Math.max(0, o.t - grace) - Math.max(0, before - grace);
+    if (past > 0) this.churn(past);
+  },
+
+  /** Lose customers for `seconds` past the grace period, capped at crash.maxLoss of them this outage. */
+  churn(seconds) {
+    const o = state.outage, floor = 1 - this.stat('crash.maxLoss');
+    if (o.kept <= floor) return;
+    const kept = Math.max(floor, o.kept * Math.exp(-this.stat('crash.churnRate') * seconds));
+    const r = kept / o.kept;
+    o.kept = kept;
+    const subs = state.subscribers * (1 - r);
+    state.subscribers -= subs;
+    o.lostSubs += subs;
+    const aud = Math.max(Math.min(state.audience, AUDIENCE_MIN), state.audience * r);
+    o.lostAudience += state.audience - aud;
+    state.audience = aud;
+  },
+
+  /** Offline, after the crash point: the site stays down for `seconds`. Only the trickle earns;
+      reputation and uptime drain as they would tick by tick; past the grace period customers leave.
+      Event clocks (simTime) pause, so renewals and waves pick up where they were on return. */
+  fastForwardOutage(seconds) {
+    if (!(seconds > 0) || !state.outage) return;
+    const dt = TICK_DT, n = seconds / dt;
+    const trickle = this.stat('income.trickle') * seconds;
+    state.money += trickle;
+    state.totalEarned += trickle;
+    state.reputation *= Math.pow(1 - Math.min(1, this.stat('reputation.lossRate') * dt), n);
+    state.uptime *= Math.pow(1 - Math.min(1, dt / this.stat('uptime.window')), n);
+    for (const id in state.cooldowns) state.cooldowns[id] = Math.max(0, state.cooldowns[id] - seconds);
+    for (const id in state.eventCooldowns) { state.eventCooldowns[id] -= seconds; if (state.eventCooldowns[id] <= 0) delete state.eventCooldowns[id]; }
+    state.boosts = [];
+    const before = state.mods.length;
+    state.mods = state.mods.filter(m => m.remaining == null || (m.remaining -= seconds) > 0);
+    if (state.mods.length !== before) this.dirty();
+    // The rolling day fills with empty slices
+    const slice = CONTENT.progression.daySeconds / state.window.served.length;
+    if (seconds >= CONTENT.progression.daySeconds) state.window = newWindow();
+    else for (let left = seconds; left > 0; left -= slice) this.recordWindow(0, 0, Math.min(left, slice));
+    this.updateHolds(seconds);
+    this.updateOutage(true, seconds);
   },
 
   /** Add one tick to the rolling game day; start a fresh slice when the current one is full. */
@@ -326,9 +418,7 @@ const Sim = {
     }
 
     // Health decays; at 0 the site is down
-    const prevHealth = state.health;
     state.health = Math.max(0, state.health - this.stat('health.decay') * dt);
-    if (prevHealth > 0 && state.health === 0) this.say('Site is DOWN! Do maintenance!');
 
     // 1. Traffic arrives: organic + paid + referral + direct
     const traffic = this.traffic();
@@ -341,6 +431,10 @@ const Sim = {
     const load = loads[bottleneck];
     const down = state.health <= 0 || this.stat('site.up') <= 0;
     state.uptime += ((down ? 0 : 1) - state.uptime) * Math.min(1, dt / this.stat('uptime.window'));
+    // Decay: the search audience keeps growing while the site is up, so capacity that was fine
+    // yesterday is the bottleneck today. Outages run their two-stage clock.
+    if (!down) state.audience += this.stat('growth.organic') * dt;
+    this.updateOutage(down, dt);
 
     // 5. Over 100% the excess is dropped; from 70% latency climbs and visitors bounce
     const through = down ? 0 : Math.min(1, 1 / load);
