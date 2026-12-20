@@ -94,6 +94,17 @@ header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padd
 .chip.top { color: var(--text); border-color: currentColor; }
 .chip.top.good { color: var(--good); } .chip.top.warn { color: var(--warn); } .chip.top.bad { color: var(--bad); }
 
+/* --- forecast strip (upcoming waves) --- */
+.forecast { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; min-height: 26px; align-items: center; }
+.forecast::-webkit-scrollbar { display: none; }
+.fc { flex: none; padding: 3px 10px; border: 1px solid var(--panel-2); border-radius: 999px; background: var(--bg);
+      font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
+.fc.warn { color: var(--warn); border-color: var(--warn); }
+.fc.bad { color: var(--bad); border-color: var(--bad); }
+.fc.incoming { animation: pulse 0.6s infinite; }
+.fc-empty { font-size: 12px; color: var(--muted); opacity: .6; }
+.url.insecure b, .url.insecure #url-scheme { color: var(--bad); }
+
 /* --- scrolling middle --- */
 main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .section-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 4px 0 0; }
@@ -129,6 +140,10 @@ main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direct
 .action.on { border-color: var(--info); }
 .action.urgent { border-color: var(--bad); animation: pulse 1s infinite; }
 @keyframes pulse { 50% { border-color: var(--panel-2); } }
+.action.response { grid-column: 1 / -1; min-height: 48px; border-color: var(--bad); background: #2a1a1c; }
+.action.response.warning { border-color: var(--warn); background: #2a2418; }
+.action.response:disabled { opacity: .6; }
+.action.response .a-cost { position: absolute; right: 10px; top: 8px; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 footer { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .foot-btn { min-height: 32px; padding: 0 14px; border: 1px solid var(--panel-2); border-radius: 8px; background: none; color: var(--muted); font-size: 12px; }

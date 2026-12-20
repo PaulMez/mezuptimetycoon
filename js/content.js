@@ -48,15 +48,32 @@
              CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
              Metrics are listed in METRICS below.
 
-   events    id, name, era, desc (designdoc Module 5)
-             trigger:   { type:'random', meanInterval } | { type:'threshold', metric, gte }
-                        | { type:'countdown', every } | { type:'scheduled', every }
-             warning:   seconds, [min, max] or 'meter' (visible on a meter)
-             duration:  seconds, [min, max] or null (until a response fixes it)
-             effects:   modifiers active while it runs
-             preparedBy: upgrade ids that blunt it; preventedBy: conditions that stop it
-             responses: [{ id, name, cost?, cooldown?, endsEvent?, effects?, duration? }]
-             The event engine (forecast, triggers, responses) is task-09.
+   events    The event engine (designdoc Module 5): waves you can see coming on the forecast strip.
+             id, name, era (first era it can happen), icon (forecast strip), desc
+             trigger:   { type:'random', meanInterval, minGap? }   surprise: next one is minGap + an
+                          exponential wait with mean (meanInterval - minGap) after the last ends
+                        | { type:'threshold', metric, gte, warnAt? }  fires while metric >= gte and
+                          ends by itself once it drops below; warnAt = forecast shows it from here
+                        | { type:'countdown', every }   a clock that restarts when the event ends
+                          (renewals); always on the forecast strip
+                        | { type:'scheduled', every, first? }  known waves on a fixed cadence
+             requires:  conditions that must all hold before the event can happen at all
+             warning:   seconds, [min, max] or 'meter' (the forecast shows the metric instead)
+                        Random and scheduled events sit on the forecast strip for this long before
+                        they hit; a countdown turns amber this long before. x stat events.warningMult.
+             duration:  seconds, [min, max] or null (until fixed: a response, or the threshold clears)
+             effects:   modifiers active while it runs. [min, max] values are rolled when it is forecast.
+             preparedBy: [{ upgrade, warning?, duration?, severity?, hint? }]: upgrades that change
+                        the event. warning/duration/severity are pcts per level, summed per field
+                        (severity scales how far each effect is from neutral). Hint-only rows just
+                        tell the player what helps.
+             preventedBy: conditions that stop it entirely (checked when it would be forecast or hit)
+             responses: tap buttons shown while it runs:
+                        { id, name, desc?, cost?, cooldown?, when?: 'active'|'warning'|'both',
+                          endsEvent?, effects?, duration?: seconds | 'event', ops?: [{ op:'set', target, value }] }
+                        effects last `duration` s, or until the event ends with 'event'.
+                        endsEvent on a threshold event ends it only if the metric is back below gte.
+             CONDITION may also be { upgrade, gte } (levels owned).
 
    setup     Startup setup screen (task-07): names (🎲 ideas), domainSuffix (added to a bare
              domain), nameMax / domainMax (characters), effectLabels (short stat names shown
@@ -111,6 +128,9 @@ const CONTENT = {
     'auto.write':         { base: 0,    unit: 'taps/s',     desc: 'Posts written automatically' },
     // Flags
     'ssl.autoRenew':      { base: 0,    unit: 'flag',       desc: '1 = SSL renews itself (stops the expiry event)' },
+    // Events
+    'events.warningMult': { base: 1,    unit: 'x',          desc: 'Multiplier on event warning time (monitoring)' },
+    'site.secure':        { base: 1,    unit: 'x',          desc: '0 while the SSL certificate is expired (events)' },
   },
 
   upgrades: [
@@ -242,27 +262,40 @@ const CONTENT = {
     },
   },
 
-  // Events (designdoc Module 5). Era 1 rows plus SSL expiry, the first three for task-09.
+  // Events (designdoc Module 5): the first three
   events: [
-    { id: 'frontpage', name: 'Front-page spike', era: 1, desc: 'A post hits the front page: 10x to 50x traffic',
-      trigger: { type: 'random', meanInterval: 2 * 3600 },
-      warning: [3, 8], duration: [120, 300],
+    { id: 'frontpage', name: 'Front-page spike', icon: '🔥', era: 1,
+      desc: 'A post hits the front page: 10x to 50x traffic. Serve it and cash in',
+      trigger: { type: 'random', meanInterval: 2 * 3600, minGap: 10 * 60 },
+      warning: [4, 8], duration: [120, 300],
       effects: [{ stat: 'traffic.spike', op: 'mult', value: [10, 50] }],
-      preparedBy: ['bandwidth', 'gzip', 'hosting'],
-      responses: [{ id: 'staticMode', name: 'Enable static mode', cooldown: 0, duration: 60,
-                    effects: [{ stat: 'perVisitor.compute', op: 'pct', value: -0.5 }] }] },
-    { id: 'diskfull', name: 'Disk full', era: 1, desc: 'Storage hit 100%: the site is down',
-      trigger: { type: 'threshold', metric: 'storageLoad', gte: 1 },
+      preparedBy: [
+        { upgrade: 'bandwidth', hint: 'Bandwidth to serve it' },
+        { upgrade: 'gzip', hint: 'Smaller pages' },
+        { upgrade: 'hosting', hint: 'Compute to serve it' },
+        { upgrade: 'social', duration: 0.1, hint: 'Shares keep it going (+10% duration a level)' },
+      ],
+      responses: [{ id: 'staticMode', name: 'Enable static mode', when: 'both', duration: 'event',
+                    desc: '-60% requests, -30% data, -25% $ per visitor',
+                    effects: [{ stat: 'perVisitor.compute', op: 'pct', value: -0.6 },
+                              { stat: 'perVisitor.bandwidth', op: 'pct', value: -0.3 },
+                              { stat: 'revenue.value', op: 'pct', value: -0.25 }] }] },
+    { id: 'diskfull', name: 'Disk full', icon: '💾', era: 1, desc: 'Storage hit 100%: the site is down',
+      trigger: { type: 'threshold', metric: 'storageLoad', gte: 1, warnAt: 0.8 },
       warning: 'meter', duration: null,
       effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
-      preparedBy: ['disk'],
-      responses: [{ id: 'clearLogs', name: 'Clear logs', cooldown: 30, endsEvent: true }] },
-    { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
+      preparedBy: [{ upgrade: 'disk', hint: 'More room before it fills' }],
+      responses: [{ id: 'clearLogs', name: 'Clear logs', desc: 'Delete old logs (they fill up again)', cooldown: 30,
+                    endsEvent: true, ops: [{ op: 'set', target: 'logsGB', value: 0 }] }] },
+    { id: 'sslexpiry', name: 'SSL certificate expires', icon: '🔓', era: 2,
+      desc: 'Visitors see a security warning: conversion halves',
       trigger: { type: 'countdown', every: 6 * 3600 },
+      requires: [{ upgrade: 'ssl', gte: 1 }],
       warning: 600, duration: null,
-      effects: [{ stat: 'revenue.value', op: 'mult', value: 0.5 }],
-      preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
-      responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
+      effects: [{ stat: 'revenue.conversion', op: 'mult', value: 0.5 }, { stat: 'site.secure', op: 'mult', value: 0 }],
+      preparedBy: [{ upgrade: 'ssl', hint: 'Auto-renewing SSL stops it' }],
+      preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
+      responses: [{ id: 'renew', name: 'Renew certificate', desc: 'Restarts the clock', cost: 20, when: 'both', endsEvent: true }] },
   ],
 };
 
@@ -289,8 +322,14 @@ function upkeepOf(levels, C = CONTENT) {
 // Levels a new game starts with (none): the trickle must beat this setup's upkeep
 const STARTING_LEVELS = {};
 
-// How long a debug-triggered event lasts when it has no fixed duration (until the event engine adds responses)
-const EVENT_FALLBACK_DURATION = 30;
+// Event trigger types and when a response button shows
+const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled'];
+const RESPONSE_WHEN = ['active', 'warning', 'both'];
+// State fields a response's 'set' op may change
+const RESPONSE_TARGETS = ['logsGB'];
+const EVENT_DEBUG_WARNING = 10;        // s: longest warning when the debug panel fires an event
+const EVENT_RATE_SMOOTHING = 30;       // s: how quickly a meter's fill-rate estimate follows changes
+const EVENT_FORECAST_HORIZON = 6 * 3600; // s: scheduled waves show on the forecast strip this far ahead
 
 /** Check CONTENT against the schema above; returns a list of problems (empty = valid). */
 function validateContent(C) {
@@ -310,18 +349,20 @@ function validateContent(C) {
       if (!(num(m.value) || (allowRange && isRange(m.value)))) err(where, `bad value for ${m.stat}`);
     }
   };
+  const ids = new Set(C.upgrades.map(u => u.id));
   const conds = (where, list) => {
     for (const c of list || []) {
-      if (c.metric ? !METRICS.includes(c.metric) : !C.stats[c.stat]) err(where, `unknown condition target '${c.metric || c.stat}'`);
+      const ok = c.metric ? METRICS.includes(c.metric) : c.upgrade ? ids.has(c.upgrade) : !!C.stats[c.stat];
+      if (!ok) err(where, `unknown condition target '${c.metric || c.upgrade || c.stat}'`);
       if (!num(c.gte)) err(where, 'condition needs a numeric gte');
     }
   };
 
-  const ids = new Set();
+  const seen = new Set();
   for (const u of C.upgrades) {
     const w = `upgrade ${u.id}`;
-    if (!u.id || ids.has(u.id)) err(w, 'missing or duplicate id');
-    ids.add(u.id);
+    if (!u.id || seen.has(u.id)) err(w, 'missing or duplicate id');
+    seen.add(u.id);
     if (!u.name) err(w, 'missing name');
     if (!eraOk(u.era)) err(w, 'era must be an era id');
     switch (u.kind) {
@@ -392,22 +433,49 @@ function validateContent(C) {
   if (C.stats['latency.slowAt'] && !(C.stats['latency.slowAt'].base > 0 && C.stats['latency.slowAt'].base < 1))
     err('stat latency.slowAt', 'must be between 0 and 1');
 
-  const evIds = new Set();
+  const evIds = new Set(), respIds = new Set();
   for (const e of C.events) {
     const w = `event ${e.id}`;
     if (!e.id || evIds.has(e.id)) err(w, 'missing or duplicate id');
     evIds.add(e.id);
+    if (!e.name) err(w, 'missing name');
     if (!eraOk(e.era)) err(w, 'era must be an era id');
-    if (!e.trigger || !['random', 'threshold', 'countdown', 'scheduled'].includes(e.trigger.type)) err(w, 'bad trigger type');
-    if (e.trigger && e.trigger.type === 'threshold') conds(w, [e.trigger]);
-    if (!(e.duration === null || num(e.duration) || isRange(e.duration))) err(w, 'duration must be seconds, [min,max] or null');
-    if (!(e.warning === 'meter' || num(e.warning) || isRange(e.warning))) err(w, "warning must be seconds, [min,max] or 'meter'");
+    const t = e.trigger || {};
+    if (!TRIGGER_TYPES.includes(t.type)) err(w, 'bad trigger type');
+    if (t.type === 'random' && !(num(t.meanInterval) && t.meanInterval > (t.minGap || 0) && (t.minGap == null || t.minGap >= 0)))
+      err(w, 'random trigger needs meanInterval > minGap >= 0');
+    if (t.type === 'threshold') {
+      conds(w, [t]);
+      if (t.warnAt != null && !(num(t.warnAt) && t.warnAt < t.gte)) err(w, 'warnAt must be below gte');
+    }
+    if ((t.type === 'countdown' || t.type === 'scheduled') && !(num(t.every) && t.every > 0)) err(w, `${t.type} trigger needs every > 0`);
+    if (t.type === 'scheduled' && t.first != null && !(num(t.first) && t.first >= 0)) err(w, 'first must be >= 0');
+    if (!(e.duration === null || (num(e.duration) && e.duration > 0) || isRange(e.duration))) err(w, 'duration must be seconds, [min,max] or null');
+    if (!(e.warning === 'meter' || (num(e.warning) && e.warning >= 0) || isRange(e.warning))) err(w, "warning must be seconds, [min,max] or 'meter'");
+    if (e.warning === 'meter' && t.type !== 'threshold') err(w, "warning 'meter' needs a threshold trigger");
+    if (e.duration === null && t.type !== 'threshold' && !(e.responses || []).some(r => r.endsEvent))
+      err(w, 'an event without a duration needs a threshold trigger or a response that ends it');
     mods(w, e.effects, true);
-    for (const id of e.preparedBy || []) if (!ids.has(id)) err(w, `preparedBy unknown upgrade '${id}'`);
+    conds(w, e.requires);
+    for (const p of e.preparedBy || []) {
+      if (!ids.has(p.upgrade)) err(w, `preparedBy unknown upgrade '${p.upgrade}'`);
+      for (const f of ['warning', 'duration', 'severity']) if (p[f] != null && !num(p[f])) err(w, `preparedBy ${p.upgrade}: ${f} must be a number`);
+    }
     conds(w, e.preventedBy);
     for (const r of e.responses || []) {
+      const rw = `${w} response ${r.id}`;
       if (!r.id || !r.name) err(w, 'response needs id and name');
-      if (r.effects) mods(`${w} response ${r.id}`, r.effects);
+      if (respIds.has(r.id)) err(rw, 'duplicate response id');
+      respIds.add(r.id);
+      if (r.cost != null && !(num(r.cost) && r.cost >= 0)) err(rw, 'cost must be >= 0');
+      if (r.cooldown != null && !(num(r.cooldown) && r.cooldown >= 0)) err(rw, 'cooldown must be >= 0');
+      if (r.when != null && !RESPONSE_WHEN.includes(r.when)) err(rw, `when must be one of ${RESPONSE_WHEN.join(', ')}`);
+      if (r.effects) {
+        mods(rw, r.effects);
+        if (!(r.duration === 'event' || (num(r.duration) && r.duration > 0))) err(rw, "effects need a duration (seconds or 'event')");
+      }
+      for (const op of r.ops || []) if (op.op !== 'set' || !RESPONSE_TARGETS.includes(op.target) || !num(op.value)) err(rw, 'bad op');
+      if (!r.effects && !r.ops && !r.endsEvent) err(rw, 'does nothing');
     }
   }
   return errs;

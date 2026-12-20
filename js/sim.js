@@ -46,6 +46,7 @@ const Sim = {
       if (s) for (const m of d.effects) apply(m, s, true);
     }
     for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
+    for (const ev of state.events) if (ev.phase === 'active') for (const m of ev.effects) apply(m, 1);
     if (state.startup) for (const m of this.niche().effects || []) apply(m, 1);
 
     const out = {};
@@ -75,21 +76,10 @@ const Sim = {
     if (name === 'uptime') return state.uptime;
     return 0; // not measured yet: later tasks add sales, MRR, uptime...
   },
-  meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
+  meets(c) { return (c.metric ? this.metric(c.metric) : c.upgrade ? this.lvl(c.upgrade) : this.stat(c.stat)) >= c.gte; },
 
-  /** Fire an event now (debug panel; the event engine with triggers and responses is task-09). */
-  triggerEvent(id) {
-    const e = this.event(id);
-    if (!e) return false;
-    if (e.preventedBy && e.preventedBy.every(c => this.meets(c))) { this.say(`${e.name}: prevented`); return true; }
-    const roll = v => Array.isArray(v) ? v[0] + Math.random() * (v[1] - v[0]) : v;
-    const effects = e.effects.map(m => ({ stat: m.stat, op: m.op, value: roll(m.value) }));
-    const remaining = e.duration == null ? EVENT_FALLBACK_DURATION : roll(e.duration);
-    state.mods.push({ source: 'event:' + e.id, name: e.name, effects, remaining });
-    this.dirty();
-    this.say(`Event: ${e.name}${e.desc ? ' (' + e.desc + ')' : ''}`);
-    return true;
-  },
+  /** Fire an event now (debug panel). The event engine is js/events.js. */
+  triggerEvent(id) { return Events.trigger(id); },
 
   setEra(id) {
     const e = this.era(id);
@@ -232,19 +222,22 @@ const Sim = {
     const dt = TICK_DT;
     // Stats only change with upgrades, sliders and timed modifiers; those paths call dirty()
 
-    // Cooldowns, boosts and timed modifiers
+    // Cooldowns, boosts and timed modifiers (remaining null = lasts until its event ends)
     for (const id in state.cooldowns) state.cooldowns[id] = Math.max(0, state.cooldowns[id] - dt);
     for (const b of state.boosts) b.remaining -= dt;
     state.boosts = state.boosts.filter(b => b.remaining > 0);
     if (state.mods.length) {
-      for (const m of state.mods) m.remaining -= dt;
-      const over = state.mods.filter(m => m.remaining <= 0);
+      for (const m of state.mods) if (m.remaining != null) m.remaining -= dt;
+      const over = state.mods.filter(m => m.remaining != null && m.remaining <= 0);
       if (over.length) {
-        state.mods = state.mods.filter(m => m.remaining > 0);
+        state.mods = state.mods.filter(m => !over.includes(m));
         for (const m of over) this.say(`${m.name} is over`);
         this.dirty();
       }
     }
+
+    // Events: forecast, triggers, warnings, durations (js/events.js)
+    Events.tick(dt);
 
     // Staff doing taps automatically (stat 'auto.<tap id>' = taps per second)
     for (const a of TAPS) {
@@ -302,8 +295,11 @@ const Sim = {
     state.totalEarned += (trickle + revenue) * dt;
     state.simTime += dt;
 
-    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster
-    const quality = visitors > 0 ? served / visitors : (down ? 0 : 1);
+    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster.
+    //    Spike overflow is a missed payday, not a bad review: only serving fewer than the
+    //    normal (unspiked) traffic counts against you.
+    const spike = this.stat('traffic.spike');
+    const quality = visitors > 0 ? Math.min(1, served * Math.max(1, spike) / visitors) : (down ? 0 : 1);
     const rate = this.stat(quality > state.reputation ? 'reputation.gainRate' : 'reputation.lossRate');
     state.reputation += (quality - state.reputation) * Math.min(1, rate * dt);
 

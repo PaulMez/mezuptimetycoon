@@ -63,6 +63,9 @@ const DebugUI = {
       lines.push(`Served ${fmtNum(L.served)}/s, bounced ${fmtNum(L.bounced)}/s, dropped ${fmtNum(L.dropped)}/s · ${isFinite(L.latency) ? Math.round(L.latency) + ' ms' : 'down'}`);
       lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
     }
+    const evs = state.events.map(x => `${x.id} ${x.phase}${x.left != null ? ' ' + fmtDuration(x.left) : ''}`);
+    const clocks = Object.entries(state.eventTimers).map(([id, t]) => `${id} in ${fmtDuration(Math.max(0, t - state.simTime))}`);
+    lines.push(`Events: ${evs.join(', ') || 'none'} · clocks: ${clocks.join(', ') || 'none'}`);
     $('debug-info').textContent = lines.join('\n');
     for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
     for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);
