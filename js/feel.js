@@ -104,11 +104,18 @@ const Feel = {
   },
 
   /* --- what the UI calls: pass the sim's return value so only things that happened make noise --- */
-  tapped(ok) { if (ok) { this.play('tap'); this.buzz(12); } return ok; },
-  bought(ok) { if (ok) { this.play('buy'); this.buzz(25); } return ok; },
-  ordered(ok) { if (ok) { this.play('server'); this.buzz([20, 40, 20]); } return ok; },
-  responded(ok) { if (ok) { this.play('respond'); this.buzz(30); } return ok; },
-  launched(ok) { if (ok) { this.play('era'); this.buzz([30, 60, 30, 60, 80]); } return ok; },
+  /* `el`, if given, gets a short glow so the eye sees what just happened */
+  tapped(ok, el) { if (ok) { this.play('tap'); this.buzz(12); this.pop(el); } return ok; },
+  bought(ok, el) { if (ok) { this.play('buy'); this.buzz(25); this.pop(el); } return ok; },
+  ordered(ok, el) { if (ok) { this.play('server'); this.buzz([20, 40, 20]); this.pop(el); } return ok; },
+  responded(ok, el) { if (ok) { this.play('respond'); this.buzz(30); this.pop(el); } return ok; },
+  launched(ok, el) { if (ok) { this.play('era'); this.buzz([30, 60, 30, 60, 80]); this.pop(el); } return ok; },
+  pop(el) {
+    if (!el) return;
+    el.classList.remove('pop');
+    void el.offsetWidth; // restart the animation on a quick second tap
+    el.classList.add('pop');
+  },
 
   /** Each frame: the crash alarm (repeats while customers are leaving), a warning ping for incoming events, a chime on recovery. */
   frame() {

@@ -243,3 +243,18 @@ dialog .row { display: flex; gap: 8px; }
 .away-crash p { margin: 4px 0; }
 .away-cause { font-weight: 700; color: var(--bad); }
 .away-fix { font-weight: 700; }
+
+/* --- feel (js/feel.js): press and purchase feedback for the abstract style --- */
+.upgrade, .host-btns button, .tab, .foot-btn, .wide { transition: transform .08s ease-out, background-color .15s, border-color .15s; }
+.upgrade:not(:disabled):active, .host-btns button:not(:disabled):active, .wide:not(:disabled):active { transform: scale(.98); }
+.pop { animation: pop .45s ease-out; }
+@keyframes pop {
+  0%   { box-shadow: 0 0 0 0 rgba(88,166,255,.55); border-color: var(--info); }
+  100% { box-shadow: 0 0 0 10px rgba(88,166,255,0); }
+}
+.action.pop { animation: pop .45s ease-out; }
+.action.urgent.pop { animation: pop .45s ease-out, pulse 1s infinite .45s; }
+@media (prefers-reduced-motion: reduce) {
+  .pop, .action.pop { animation: none; }
+  .upgrade:not(:disabled):active, .action:active:not(:disabled), .host-btns button:not(:disabled):active, .wide:not(:disabled):active { transform: none; }
+}

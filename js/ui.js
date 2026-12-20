@@ -144,7 +144,7 @@ const UI = {
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
                       'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty', 'outage',
                       'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch']) this.el[id] = $(id);
-    this.el['era-launch'].addEventListener('click', () => Feel.launched(Sim.advanceEra()));
+    this.el['era-launch'].addEventListener('click', () => Feel.launched(Sim.advanceEra(), this.el.era));
     this.el.chipEls = {};
     for (const r of RESOURCES) {
       const c = document.createElement('span');
@@ -171,7 +171,7 @@ const UI = {
       btn.type = 'button'; btn.className = 'action response'; btn.hidden = true;
       btn.innerHTML = `<div class="cd"></div><div class="a-cost"></div><div class="a-name"></div><div class="a-desc"></div>`;
       btn.querySelector('.a-name').textContent = `${e.icon || '⚠'} ${r.name}`;
-      btn.addEventListener('click', () => Feel.responded(Events.respond(e.id, r.id)));
+      btn.addEventListener('click', () => Feel.responded(Events.respond(e.id, r.id), btn));
       this.el.actions.appendChild(btn);
       this.el.responseBtns.push({ e, r, btn, cd: btn.querySelector('.cd'), cost: btn.querySelector('.a-cost'), desc: btn.querySelector('.a-desc') });
     }
@@ -185,7 +185,7 @@ const UI = {
       btn.innerHTML = `<div class="cd"></div><div class="a-name"></div><div class="a-desc"></div>`;
       btn.querySelector('.a-name').textContent = a.name;
       btn.querySelector('.a-desc').textContent = a.desc;
-      btn.addEventListener('click', () => Feel.tapped(Sim.doAction(a.id)));
+      btn.addEventListener('click', () => Feel.tapped(Sim.doAction(a.id), btn));
       this.el.actions.appendChild(btn);
       this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), name: btn.querySelector('.a-name'), desc: btn.querySelector('.a-desc') };
     }
@@ -211,7 +211,7 @@ const UI = {
       btn.type = 'button';
       btn.className = 'upgrade';
       btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div><div class="upgrade-desc"></div><div class="upgrade-status"></div><div class="tag"></div></div><div class="upgrade-cost"></div>`;
-      btn.addEventListener('click', () => { if (Feel.bought(Sim.buy(d.id))) this.cardsAt = 0; });
+      btn.addEventListener('click', () => { if (Feel.bought(Sim.buy(d.id), btn)) this.cardsAt = 0; });
       this.el.upgrades.appendChild(btn);
       this.el.upgradeRows[d.id] = {
         btn, name: btn.querySelector('.upgrade-name'), effect: btn.querySelector('.upgrade-effect'),
@@ -246,7 +246,7 @@ const UI = {
       const c = { card, spec: card.querySelector('.host-spec'), status: card.querySelector('.host-status') };
       if (m.billing === 'plan') btns.remove();
       else if (m.billing === 'flat') {
-        c.buy = button('', 'buy', () => Feel.ordered(Sim.orderServer(m.id)));
+        c.buy = button('', 'buy', () => Feel.ordered(Sim.orderServer(m.id), c.buy));
         if (!m.locked) c.release = button('', '', () => {
           // Owned hardware sells at a loss and rented setup fees are gone: confirm before letting a server go
           if (confirmTap(c.release, m.refund > 0 ? `Sell for ${fmtMoney(m.upfront * m.refund)}?` : 'Tap again to release')) Feel.tapped(Sim.releaseServer(m.id));
