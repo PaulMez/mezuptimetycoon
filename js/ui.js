@@ -81,6 +81,13 @@ const Effects = {
 
 const CARD_REFRESH_MS = 250;
 
+/** Compact wait for a button: 60s -> '1m', [900, 2700] -> '15-45m', [3600, 10800] -> '1-3h'. */
+function fmtSpan(lo, hi) {
+  const unit = hi >= 3600 ? [3600, 'h'] : hi >= 60 ? [60, 'm'] : [1, 's'];
+  const f = v => +(v / unit[0]).toFixed(1);
+  return (f(lo) === f(hi) ? f(hi) : `${f(lo)}-${f(hi)}`) + unit[1];
+}
+
 /** 'Static site' -> 'static site', but keep acronyms: 'CMS blog' stays. */
 const lowerFirst = t => /^[A-Z][A-Z]/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1);
 
@@ -139,6 +146,8 @@ const UI = {
       this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), name: btn.querySelector('.a-name'), desc: btn.querySelector('.a-desc') };
     }
 
+    this.initHosting();
+
     this.el.upgradeRows = {};
     for (const d of OWNABLE) {
       const btn = document.createElement('button');
@@ -152,6 +161,113 @@ const UI = {
         desc: btn.querySelector('.upgrade-desc'), tag: btn.querySelector('.tag'), cost: btn.querySelector('.upgrade-cost'),
       };
     }
+  },
+
+  /** One card per hosting model (designdoc Module 2); renderHosting() shows the unlocked ones. */
+  initHosting() {
+    this.el.hostBill = $('host-bill');
+    this.el.hostNext = $('host-next');
+    this.el.hostCards = {};
+    for (const m of HOSTING) {
+      const card = document.createElement('div');
+      card.className = 'host';
+      card.innerHTML = '<div class="host-head"><span class="host-name"></span><span class="host-brand"></span></div>'
+        + '<div class="host-trade"><b></b> · <i></i></div><div class="host-spec"></div><div class="host-status"></div><div class="host-btns"></div>';
+      card.querySelector('.host-name').textContent = m.name;
+      card.querySelector('.host-brand').textContent = m.brand;
+      card.querySelector('.host-trade b').textContent = m.pros;
+      card.querySelector('.host-trade i').textContent = m.cons;
+      card.title = m.desc;
+      const btns = card.querySelector('.host-btns');
+      const button = (label, cls, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = cls; b.textContent = label;
+        b.addEventListener('click', onClick);
+        btns.appendChild(b);
+        return b;
+      };
+      const c = { card, spec: card.querySelector('.host-spec'), status: card.querySelector('.host-status') };
+      if (m.billing === 'plan') btns.remove();
+      else if (m.billing === 'flat') {
+        c.buy = button('', 'buy', () => Sim.orderServer(m.id));
+        if (!m.locked) c.release = button('', '', () => {
+          // Owned hardware sells at a loss and rented setup fees are gone: confirm before letting a server go
+          if (confirmTap(c.release, m.refund > 0 ? `Sell for ${fmtMoney(m.upfront * m.refund)}?` : 'Tap again to release')) Sim.releaseServer(m.id);
+        });
+      } else if (m.billing === 'ondemand') {
+        c.down = button('−', 'step', () => Sim.setOnDemandCap(state.fleet.odCap - 1));
+        c.cap = document.createElement('span');
+        c.cap.className = 'host-cap';
+        btns.appendChild(c.cap);
+        c.up = button('+', 'step', () => Sim.setOnDemandCap(state.fleet.odCap + 1));
+        c.down.setAttribute('aria-label', 'Lower the instance cap');
+        c.up.setAttribute('aria-label', 'Raise the instance cap');
+      } else if (m.billing === 'serverless') {
+        c.toggle = button('', '', () => Sim.toggleServerless());
+      }
+      $('hosting').appendChild(card);
+      this.el.hostCards[m.id] = c;
+    }
+  },
+
+  renderHosting() {
+    const L = Sim.last, f = state.fleet, bill = L.hosting;
+    const spec = c => `+${fmtNum(c.compute)} req/s, +${fmtNum(c.bandwidth)} MB/s`;
+    for (const m of HOSTING) {
+      const c = this.el.hostCards[m.id];
+      c.card.hidden = !Sim.hostingShown(m);
+      if (c.card.hidden) continue;
+      let status = '', warn = false;
+      if (m.billing === 'plan') {
+        const plan = Sim.def(m.plan), n = Sim.lvl(m.plan);
+        c.spec.textContent = `${n ? plan.tiers[n - 1].name : plan.baseName}: ${fmtNum(Sim.stat('capacity.compute'))} req/s, ${fmtNum(Sim.stat('capacity.bandwidth'))} MB/s`;
+        const noisy = Events.instance('noisy');
+        if (noisy?.phase === 'active') { status = `Noisy neighbour: ${Math.round(Sim.noisyFactor() * 100)}% speed for ${fmtDuration(noisy.left ?? 0)}`; warn = true; }
+        else status = 'Grow it with the plan and bandwidth upgrades below';
+      } else if (m.billing === 'flat') {
+        const units = f.units[m.id], online = Sim.online(m.id), fixing = Sim.repairing(m.id);
+        const orders = f.orders.filter(o => o.model === m.id);
+        c.spec.textContent = `${spec(m.capacity)} · ${fmtMoney(m.running)}/s each`;
+        const parts = [`${online} online`];
+        if (orders.length) parts.push(`${orders.length} arriving, next in ${fmtDuration(Math.min(...orders.map(o => o.remaining)) + 0.999)}`);
+        if (fixing) { parts.push(`${fixing} in repair`); warn = true; }
+        if (units) parts.push(`${fmtMoney(units * m.running)}/s`);
+        if (m.locked && units) parts.push('locked in');
+        status = parts.join(' · ');
+        const delay = Array.isArray(m.delay) ? fmtSpan(m.delay[0], m.delay[1]) : m.delay > 0 ? fmtSpan(m.delay, m.delay) : 'now';
+        c.buy.textContent = m.upfront > 0 ? `${m.refund > 0 ? 'Buy' : 'Order'} · ${fmtMoney(m.upfront)} · ${delay}` : `Rent · ${delay}`;
+        c.buy.disabled = m.era > state.era || state.money < m.upfront;
+        if (c.release && !c.release.dataset.armed) {
+          c.release.textContent = m.refund > 0 ? 'Sell one' : orders.length ? 'Cancel one' : 'Release one';
+          c.release.disabled = !Sim.canRelease(m.id);
+        }
+      } else if (m.billing === 'ondemand') {
+        const booting = f.odBooting.length;
+        c.spec.textContent = `${spec(m.capacity)} per instance · ${fmtMoney(m.running)}/s each while running`;
+        status = f.odCap ? `${f.odActive} running${booting ? `, ${booting} starting` : ''} · ${fmtMoney(bill?.ondemand || 0)}/s` : 'Off: raise the cap to autoscale';
+        warn = f.odCap > 0 && f.odActive + booting >= f.odCap && (L.load || 0) > Sim.stat('latency.slowAt');
+        if (warn) status += ' · at the cap';
+        c.cap.textContent = `Cap ${f.odCap}`;
+        c.down.disabled = f.odCap <= 0;
+        c.up.disabled = m.era > state.era;
+      } else if (m.billing === 'serverless') {
+        c.spec.textContent = `${fmtMoney(m.perRequest)} per request · cold starts lose ${Math.round(m.coldBounce * 100)}% of its visitors`;
+        status = f.serverless
+          ? `${fmtNum(bill?.slRequests || 0)} req/s (${Math.round((L.cap?.slShare || 0) * 100)}%) · ${fmtMoney(bill?.serverless || 0)}/s`
+          : 'Off';
+        c.toggle.textContent = f.serverless ? 'On: tap to turn off' : 'Turn on';
+        c.toggle.classList.toggle('on', f.serverless);
+        c.toggle.disabled = !f.serverless && m.era > state.era;
+      }
+      c.status.textContent = status;
+      c.status.className = 'host-status' + (warn ? ' warn' : '');
+      c.card.classList.toggle('alert', warn);
+    }
+    const total = bill?.total || 0;
+    this.el.hostBill.textContent = total > 0 ? `${fmtMoney(total)}/s` : '';
+    this.el.hostBill.className = f.spiking ? 'bad' : '';
+    const next = HOSTING.find(m => !Sim.hostingShown(m));
+    this.el.hostNext.textContent = next ? `Next: ${next.name} (${lowerFirst(next.desc)}) in era ${next.era}` : '';
   },
 
   /** Show the run's name, domain and niche wording. Call after setup, load, import or reset. */
@@ -301,6 +417,7 @@ const UI = {
     }
 
     this.renderEra();
+    this.renderHosting();
 
     // Upgrade cards: refreshed a few times a second (each one previews its purchase), and right after a buy
     const now = performance.now();

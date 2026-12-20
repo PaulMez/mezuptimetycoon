@@ -27,6 +27,15 @@ const Save = {
     // Saves from before the content schema (v0.4): ads toggle and writer timer had their own fields
     if ('adsOn' in saved) { if (saved.adsOn && 'ads' in s.sliders) s.sliders.ads = 1; delete s.adsOn; }
     if ('writerTimer' in saved) { s.autoTimers.write = saved.writerTimer || 0; delete s.writerTimer; }
+    s.fleet = this.hydrateFleet(saved.fleet);
+    // Saves from before task-14: hosting plan tiers 3-5 (VPS, dedicated, bare metal) became hosting models.
+    // Keep the capacity: the shared plan stays at its top tier and the old tier turns into servers.
+    if (!saved.fleet && s.upgrades.hosting > 2) {
+      const old = { 3: ['vps', 400], 4: ['dedicated', 4000], 5: ['dedicated', 40000] }[Math.min(s.upgrades.hosting, 5)];
+      const m = Sim.hosting(old[0]);
+      if (m) s.fleet.units[m.id] = Math.ceil(old[1] / m.capacity.compute);
+      s.upgrades.hosting = 2;
+    }
     // Drop removed content
     for (const id in s.upgrades) {
       const d = Sim.def(id);
@@ -71,6 +80,26 @@ const Save = {
     s.startup = Startup.clean(s.startup);
     Sim.dirty();
     return s;
+  },
+
+  /** A saved fleet, checked field by field; anything missing or broken gets the fresh default. */
+  hydrateFleet(saved) {
+    const f = newFleet();
+    if (!saved || typeof saved !== 'object') return f;
+    const count = v => Number.isInteger(v) && v >= 0 ? v : 0;
+    const secs = v => typeof v === 'number' && isFinite(v) && v >= 0;
+    for (const id in f.units) f.units[id] = count(saved.units?.[id]);
+    const ok = (list) => Array.isArray(list) ? list.filter(o => o && FLEET.some(m => m.id === o.model) && secs(o.remaining)) : [];
+    f.orders = ok(saved.orders).map(o => ({ model: o.model, remaining: o.remaining, total: secs(o.total) && o.total >= o.remaining ? o.total : o.remaining }));
+    // A repair needs a server to be in: no more repairs than servers of that model
+    for (const r of ok(saved.repairs)) if (f.repairs.filter(x => x.model === r.model).length < f.units[r.model]) f.repairs.push({ model: r.model, remaining: r.remaining });
+    f.odCap = count(saved.odCap);
+    f.odActive = Math.min(count(saved.odActive), f.odCap);
+    f.odBooting = Array.isArray(saved.odBooting) ? saved.odBooting.filter(secs).slice(0, Math.max(0, f.odCap - f.odActive)) : [];
+    f.serverless = saved.serverless === true;
+    f.billAvg = secs(saved.billAvg) ? saved.billAvg : 0;
+    f.spiking = saved.spiking === true;
+    return f;
   },
 
   /** Parse a packed save string; returns { state, savedAt } or throws. */

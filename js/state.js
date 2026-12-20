@@ -16,6 +16,21 @@ function newWindow() {
   return { i: 0, t: 0, served: Array(n).fill(0), revenue: Array(n).fill(0) };
 }
 
+/** Servers and cloud settings (designdoc Module 2 hosting models). */
+function newFleet() {
+  return {
+    units: Object.fromEntries(FLEET.map(m => [m.id, 0])), // delivered servers per model (online + in repair)
+    orders: [],      // { model, remaining, total }: servers being provisioned or shipped
+    repairs: [],     // { model, remaining }: failed servers, offline until repaired
+    odCap: 0,        // on-demand: most instances autoscaling may run (0 = off)
+    odActive: 0,     // on-demand instances running
+    odBooting: [],   // seconds left for each instance starting up
+    serverless: false,
+    billAvg: 0,      // running average of the hosting bill, for spike warnings
+    spiking: false,  // a spike bill warning is showing
+  };
+}
+
 function newState() {
   return {
     money: 0,
@@ -38,6 +53,7 @@ function newState() {
     era: 1,
     tally: Object.fromEntries(TALLIES.map(k => [k, 0])), // conversions counted for gates: sales, orders
     window: newWindow(),
+    fleet: newFleet(),
     holds: {},     // seconds each 'for' condition of the current era's gate has held, by index
     simTime: 0,
     startup: null, // { name, domain, niche } from the setup screen; null until the player sets up a run
