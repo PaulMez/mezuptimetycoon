@@ -14,6 +14,7 @@ function boot(data) {
   SaveUI.init();
   DebugUI.init();
   SetupUI.init();
+  FounderUI.init();
   AwayUI.init();
   Feel.init();
   UI.applyStartup();

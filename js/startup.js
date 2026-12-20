@@ -46,7 +46,6 @@ const SetupUI = {
       b.innerHTML = '<div class="niche-name"></div><div class="niche-desc"></div><div class="niche-mods"></div>';
       b.querySelector('.niche-name').textContent = n.name;
       b.querySelector('.niche-desc').textContent = n.desc;
-      b.querySelector('.niche-mods').textContent = this.describeEffects(n.effects);
       b.addEventListener('click', () => this.pick(n.id));
       $('setup-niches').appendChild(b);
       b.dataset.niche = n.id;
@@ -62,6 +61,8 @@ const SetupUI = {
       this.err('');
     });
     $('setup-form').addEventListener('submit', (e) => { e.preventDefault(); this.submit(); });
+    // FX left to spend (task-20): the perk shop, then back here (FounderUI reopens setup on close)
+    $('setup-founder').addEventListener('click', () => { this.open = false; $('setup').hidden = true; FounderUI.show(); });
   },
 
   /** "+20% $ per visitor · -10% search traffic" */
@@ -87,6 +88,14 @@ const SetupUI = {
     $('setup-domain').value = st?.domain || '';
     this.domainEdited = !!st;
     this.pick(st?.niche || CONTENT.eras[0].variants[0].id);
+    // Niche know-how (task-20) makes the variants better: show them as this run will get them
+    for (const b of this.nicheBtns) b.querySelector('.niche-mods').textContent = this.describeEffects(Sim.nicheEffects(CONTENT.eras[0].variants.find(v => v.id === b.dataset.niche)));
+    const f = state.founder, cash = Sim.stat('start.cash');
+    $('setup-founder').hidden = !(f.fx > 0);
+    $('setup-founder').textContent = `Spend Founder Experience (${f.fx} FX)`;
+    $('setup-hint').textContent = f.runs > 0
+      ? `Startup #${f.runs + 1}. Your Founder Experience comes with you${cash > 0 ? `, and ${fmtMoney(cash)} of seed money` : ''}.`
+      : 'Every empire starts as a tiny blog on cheap shared hosting. Give it a name.';
     this.err('');
     this.open = true;
     $('setup').hidden = false;
@@ -97,21 +106,21 @@ const SetupUI = {
     if (!name) { this.err('Give your startup a name.'); $('setup-name').focus(); return; }
     const domain = Startup.normalizeDomain($('setup-domain').value || Startup.suggestDomain(name));
     if (!domain) { this.err('Domains use letters, numbers and hyphens, like bytebakery.com'); $('setup-domain').focus(); return; }
-    state.startup = { name: name.slice(0, CONTENT.setup.nameMax), domain, niche: this.niche || CONTENT.eras[0].variants[0].id };
-    Sim.dirty(); // the niche's effects feed the stats
+    const seed = !state.runStarted && Sim.stat('start.cash') > 0;
+    Sim.startRun({ name: name.slice(0, CONTENT.setup.nameMax), domain, niche: this.niche || CONTENT.eras[0].variants[0].id }); // the niche's effects feed the stats
     this.open = false;
     $('setup').hidden = true;
     document.activeElement?.blur?.();
     Loop.last = performance.now(); Loop.acc = 0;
     UI.applyStartup();
     Sim.messages = [];
-    Sim.say(`${state.startup.name} is live at ${domain}. Write your first ${Sim.niche().post}!`);
+    Sim.say(`${state.startup.name} is live at ${domain}.${seed ? ` ${fmtMoney(state.money)} of seed money in the bank.` : ''} Write your first ${Sim.niche().post}!`);
     Sim.tick();
     Save.save();
   },
 
   /** Ask for setup if this run doesn't have one yet (new game, reset, or a save from before setup existed). */
-  check() { if (!state.startup) this.show(); },
+  check() { if (!state.startup && !$('founder-dialog').open) this.show(); },
 };
 
 const SaveUI = {

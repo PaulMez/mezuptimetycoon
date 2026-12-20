@@ -31,10 +31,10 @@ const DOT_FILL = [MAP_COLORS.good, MAP_COLORS.warn, MAP_COLORS.bad];
 const MAP_NODES = [
   { id: 'visitors', col: 'visitors', icon: '👥', ups: ['contentstrategy', 'seo', 'social', 'signup', 'adtarget'] },
   { id: 'edge',     col: 'edge',     icon: '🌐', res: 'bandwidth', ups: ['cdn', 'cdnregions', 'imageopt', 'gzip', 'bandwidth'] },
-  { id: 'lb',       col: 'lb',       icon: '⚖️', ups: ['loadbalancer'] },
-  { id: 'servers',  col: 'servers',  icon: '🖥️', res: 'compute', ups: ['hosting', 'cpuram', 'lazyload', 'refactor'], hosting: true },
+  { id: 'lb',       col: 'lb',       icon: '⚖️', ups: ['loadbalancer', 'apigateway', 'mq', 'workers', 'async'] },
+  { id: 'servers',  col: 'servers',  icon: '🖥️', res: 'compute', ups: ['hosting', 'cpuram', 'lazyload', 'refactor', 'k8snodes', 'powergrid'], hosting: true },
   { id: 'cache',    col: 'cache',    icon: '⚡', ups: ['reddish', 'pagecache'] },
-  { id: 'db',       col: 'data',     icon: '🗄️', res: 'database', ups: ['database', 'dbprimary', 'queryopt', 'writetuning'] },
+  { id: 'db',       col: 'data',     icon: '🗄️', res: 'database', ups: ['database', 'dbprimary', 'replicas', 'sharding', 'globaldb', 'syncnodes', 'queryopt', 'writetuning'] },
   { id: 'disk',     col: 'data',     icon: '💾', res: 'storage', ups: ['disk'] },
   { id: 'revenue',  col: 'revenue',  icon: '💰', ups: ['upsells', 'affiliatedeals', 'abtest', 'adlayout'] },
 ];
@@ -168,7 +168,9 @@ const TrafficMap = {
   /* --- numbers each component shows --- */
   loadOf(id) {
     const L = Sim.last.loads || {};
-    if (id === 'db') return Math.max(L.database || 0, Sim.resourceActive('writes') ? L.writes || 0 : 0);
+    if (id === 'db') return Math.max(L.database || 0, Sim.resourceActive('writes') ? L.writes || 0 : 0, Sim.resourceActive('replication') ? L.replication || 0 : 0);
+    if (id === 'lb' && Sim.resourceActive('queue')) return L.queue || 0; // era 5: the API gateway and queue
+    if (id === 'servers' && Sim.resourceActive('power')) return Math.max(L.compute || 0, L.power || 0);
     const r = MAP_NODE[id]?.res;
     return r ? L[r] || 0 : null;
   },
@@ -182,14 +184,15 @@ const TrafficMap = {
     const L = Sim.last;
     if (L.down) return (L.loads?.storage || 0) >= 1 ? 'disk' : 'servers';
     if (!(L.topLoad > Sim.stat('latency.slowAt'))) return null;
-    return { bandwidth: 'edge', compute: 'servers', database: 'db', writes: 'db', storage: 'disk' }[L.bottleneck] || null;
+    return { bandwidth: 'edge', compute: 'servers', database: 'db', writes: 'db', storage: 'disk',
+             queue: 'lb', replication: 'db', power: 'servers' }[L.bottleneck] || null;
   },
   /** Where dropped visitors stop: the busiest non-checkout resource (what L.dropped comes from). */
   dropNode() {
     const L = Sim.last;
     if (L.down) return 'edge';
     let best = 'servers', top = -1;
-    for (const [r, id] of [['bandwidth', 'edge'], ['compute', 'servers'], ['database', 'db']]) {
+    for (const [r, id] of [['bandwidth', 'edge'], ['compute', 'servers'], ['database', 'db'], ['replication', 'db']]) {
       if (!Sim.resourceActive(r)) continue;
       const v = L.loads?.[r] || 0;
       if (v > top) { top = v; best = id; }
@@ -200,7 +203,7 @@ const TrafficMap = {
     switch (id) {
       case 'visitors': return 'Visitors';
       case 'edge': return Sim.lvl('cdn') ? 'CDN' : 'Network';
-      case 'lb': return Sim.lvl('loadbalancer') ? 'Load bal.' : 'DNS';
+      case 'lb': return Sim.resourceActive('queue') ? 'API/queue' : Sim.lvl('loadbalancer') ? 'Load bal.' : 'DNS';
       case 'servers': return 'Servers';
       case 'cache': return 'Cache';
       case 'db': return Sim.lvl('database') ? 'Database' : 'Files';
@@ -214,7 +217,7 @@ const TrafficMap = {
     if (id === 'visitors') return fmtNum(L.visitors || 0) + '/s';
     if (id === 'revenue') return fmtMoney(L.revenue || 0) + '/s';
     if (id === 'cache') return Math.round(this.cacheHit() * 100) + '% hit';
-    if (id === 'lb') return Sim.lvl('loadbalancer') ? 'even' : Math.round(Math.min(1, Sim.stat('lb.spread')) * 100) + '% use';
+    if (id === 'lb' && !Sim.resourceActive('queue')) return Sim.lvl('loadbalancer') ? 'even' : Math.round(Math.min(1, Sim.stat('lb.spread')) * 100) + '% use';
     const v = this.loadOf(id);
     if (L.down && (id === 'servers' || id === 'edge')) return 'down';
     return v == null ? '' : isFinite(v) ? Math.round(v * 100) + '%' : '∞';

@@ -126,8 +126,10 @@ const Feel = {
     this.wasDown = !!o;
 
     const warning = state.events.filter(e => e.phase === 'warning').map(e => e.id);
-    if (warning.some(id => !this.warned.includes(id))) { this.play('warn', 1000); this.buzz([15, 80, 15]); }
+    if (warning.some(id => !this.warned.includes(id))) { this.play('warn', 1000); this.buzz([15, 80, 15]); this.showResponses(); }
     this.warned = warning;
   },
-  alarm() { this.play('alarm', 1000); this.buzz([200, 100, 200, 100, 400]); },
+  alarm() { this.play('alarm', 1000); this.buzz([200, 100, 200, 100, 400]); this.showResponses(); },
+  /** The action bar scrolls in late eras; event responses sit at its top, so bring them into view. */
+  showResponses() { const bar = $('actions'); if (bar.scrollTop) bar.scrollTo({ top: 0, behavior: 'smooth' }); },
 };

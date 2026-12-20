@@ -45,6 +45,7 @@
       <div id="era-next"></div>
       <div id="era-rows"></div>
       <button id="era-launch" class="wide era-launch" type="button"></button>
+      <button id="era-exit" class="wide era-exit" type="button" hidden></button>
     </section>
     <div class="section-title">Hosting <span id="host-bill"></span></div>
     <div id="hosting" class="hosting"></div>
@@ -57,6 +58,7 @@
   <footer>
     <button id="save-btn" class="foot-btn" type="button">Save</button>
     <button id="sound-btn" class="foot-btn" type="button">🔊 Sound</button>
+    <button id="founder-btn" class="foot-btn" type="button" hidden>Founder</button>
     <button id="version" type="button"></button>
   </footer>
 </div>
@@ -64,7 +66,7 @@
 <div id="setup" hidden>
   <form id="setup-form" autocomplete="off" novalidate>
     <h2>Start your startup</h2>
-    <p class="hint">Every empire starts as a tiny blog on cheap shared hosting. Give it a name.</p>
+    <p class="hint" id="setup-hint">Every empire starts as a tiny blog on cheap shared hosting. Give it a name.</p>
 
     <label for="setup-name">Startup name</label>
     <div class="field">
@@ -80,6 +82,7 @@
     <div id="setup-niches" style="display:flex;flex-direction:column;gap:8px"></div>
 
     <button type="submit" class="wide go">Launch site</button>
+    <button type="button" class="wide" id="setup-founder" hidden></button>
   </form>
 </div>
 
@@ -104,6 +107,15 @@
   <button type="button" class="wide" id="close-away">Back to work</button>
 </dialog>
 
+<dialog id="founder-dialog">
+  <h3>Founder Experience</h3>
+  <p class="hint" id="founder-head"></p>
+  <p class="founder-fx" id="founder-fx"></p>
+  <div id="founder-perks"></div>
+  <p class="hint" id="founder-note"></p>
+  <button type="button" class="wide go" id="founder-go">Start your next startup</button>
+</dialog>
+
 <dialog id="debug-dialog">
   <h3>Debug</h3>
   <p class="hint" id="debug-info"></p>
@@ -117,6 +129,8 @@
   <div class="row" id="debug-hosting"></div>
   <h4>Trigger event</h4>
   <div class="row" id="debug-events"></div>
+  <h4>Founder Experience</h4>
+  <div class="row" id="debug-founder"></div>
   <h4>Simulate time away</h4>
   <div class="row" id="debug-away"></div>
   <h4>Save</h4>
@@ -136,6 +150,7 @@
 <script src="js/loop.js"></script>
 <script src="js/confirm.js"></script>
 <script src="js/startup.js"></script>
+<script src="js/founder.js"></script>
 <script src="js/away.js"></script>
 <script src="js/debug.js"></script>
 <script src="js/feel.js"></script>

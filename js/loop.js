@@ -10,7 +10,7 @@ const Loop = {
   frame(now) {
     const elapsed = Math.min((now - this.last) / 1000, 1);
     this.last = now;
-    this.acc += SetupUI.open ? 0 : elapsed * Sim.speed; // the run starts once setup is done
+    this.acc += SetupUI.open || !state.startup ? 0 : elapsed * Sim.speed; // the run starts once setup is done
     let ticks = 0;
     while (this.acc >= TICK_DT && ticks < MAX_TICKS_PER_FRAME) { Sim.tick(); this.acc -= TICK_DT; ticks++; }
     if (ticks === MAX_TICKS_PER_FRAME) this.acc = 0;
