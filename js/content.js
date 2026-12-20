@@ -29,7 +29,8 @@
                              channel: 'organic'|'referral'|'direct'|'paid', the traffic source
                              the burst counts as (reputation multiplies organic and referral)
                              A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
-                             automatically (taps per second).
+                             automatically (taps per second): staff, no cooldown. A timed 'mod' tap
+                             is always on once staff tap it at least once per duration.
              kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
                              maxLevel (omit = unlimited), upkeep ($/s per level), effects
                              OR tiers: [{ name, era?, cost, upkeep, desc, effects }]:
@@ -46,6 +47,10 @@
                              costPerSec and effects scale with the setting; costStat: a stat that
                              multiplies the cost. labels: one name per setting (min first).
                              show: [{ stat, label }] numbers the button shows (a price slider's $).
+             cat 'team'      hires (designdoc Module 4 Team table): levelled rows whose effects are staff
+                             stats: 'auto.<tap id>' (taps per second) or 'staff.levels.<cat>' (free levels
+                             per second of the cheapest levelled, untiered, ungrouped row of that cat that
+                             can be bought now; rows with noStaff: true are skipped, e.g. ones with a downside).
              upkeep ($/s) is charged every tick, but never more than the revenue that
              tick: net income never drops below the trickle (designdoc Module 2).
              validateContent() checks income.trickle beats the starting setup's upkeep.
@@ -203,6 +208,11 @@ const CONTENT = {
     // Tap modifiers
     'cooldown.write':     { base: 1,    unit: 'x',          desc: 'Multiplier on the Write a post cooldown' },
     'auto.write':         { base: 0,    unit: 'taps/s',     desc: 'Posts written automatically' },
+    // Staff (the Team tab): taps done for you, and free levels of one upgrade category
+    'auto.newsletter':    { base: 0,    unit: 'taps/s',     desc: 'Newsletters sent automatically' },
+    'auto.inbox':         { base: 0,    unit: 'taps/s',     desc: 'Buyer emails answered automatically' },
+    'auto.tickets':       { base: 0,    unit: 'taps/s',     desc: 'Support tickets answered automatically' },
+    'staff.levels.code':  { base: 0,    unit: 'levels/s',   desc: 'Free levels of code upgrades the developers ship' },
     // Flags
     'ssl.autoRenew':      { base: 0,    unit: 'flag',       desc: '1 = SSL renews itself (stops the expiry event)' },
     'domain.autoRenew':   { base: 0,    unit: 'flag',       desc: '1 = Domain renews itself (stops the expiry event)' },
@@ -290,15 +300,29 @@ const CONTENT = {
     { id: 'autoupdate', kind: 'levelled', era: 1, cat: 'reliability', name: 'Auto-updates', desc: '-20% health decay',
       baseCost: 40, growth: 1.35, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
 
-    // --- Team (automation) ---
+    // --- Team (the idle automation layer, designdoc Module 4): hires do taps or level upgrades for you ---
     { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 30s (each level)',
       baseCost: 100, growth: 1.25, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 30 }] },
+    { id: 'assistant', kind: 'levelled', era: 2, cat: 'team', name: 'Virtual assistant',
+      desc: 'Keeps buyer emails answered and sends a newsletter every 2 min (each level)',
+      baseCost: 4000, growth: 1.3, upkeep: 0.4, effects: [
+        { stat: 'auto.inbox', op: 'add', value: 1 / 50 }, { stat: 'auto.newsletter', op: 'add', value: 1 / 120 }] },
+    { id: 'developer', kind: 'levelled', era: 3, cat: 'team', name: 'Developer',
+      desc: 'Ships a free level of your cheapest code upgrade every 10 min (each level)',
+      baseCost: 3e5, growth: 1.5, upkeep: 5, effects: [{ stat: 'staff.levels.code', op: 'add', value: 1 / 600 }] },
+    { id: 'support', kind: 'levelled', era: 4, cat: 'team', name: 'Support agent',
+      desc: 'Keeps support tickets answered; -15% customers lost in long outages (each level)',
+      baseCost: 6e7, growth: 1.3, maxLevel: 5, upkeep: 300, effects: [
+        { stat: 'auto.tickets', op: 'add', value: 1 / 50 }, { stat: 'crash.churnRate', op: 'pct', value: -0.15 }] },
 
     /* ---------- Era 2: Side Hustle (e-book sales; costs ~1,000x era 1) ---------- */
     { id: 'sale', kind: 'tap', era: 2, cat: 'growth', name: 'Run a sale', desc: '45s: +80% buyers, -20% price',
       cooldown: 120, onTap: [{ op: 'mod', duration: 45, effects: [
         { stat: 'sales.conversion', op: 'pct', value: 0.8 }, { stat: 'sales.price', op: 'pct', value: -0.2 },
         { stat: 'orders.conversion', op: 'pct', value: 0.8 }, { stat: 'orders.basket', op: 'pct', value: -0.2 }] }] },
+    { id: 'inbox', kind: 'tap', era: 2, cat: 'growth', name: 'Answer buyer emails', desc: '60s: +15% buyers (quick replies sell)',
+      cooldown: 20, onTap: [{ op: 'mod', duration: 60, effects: [
+        { stat: 'sales.conversion', op: 'pct', value: 0.15 }, { stat: 'orders.conversion', op: 'pct', value: 0.1 }] }] },
     { id: 'price', kind: 'slider', era: 2, cat: 'growth', name: 'Pricing', desc: 'Tap to change your prices',
       min: -2, max: 2, step: 1, start: 0, costPerSec: 0,
       labels: ['Bargain', 'Cheap', 'Standard', 'Premium', 'Luxury'],
@@ -357,7 +381,7 @@ const CONTENT = {
         { stat: 'perVisitor.database', op: 'pct', value: -0.15 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.05 }] },
     { id: 'queryopt', kind: 'levelled', era: 3, cat: 'code', name: 'Query optimisation', desc: '-8% database queries per visitor',
       baseCost: 3e5, growth: 1.3, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.92 }] },
-    { id: 'plugins', kind: 'levelled', era: 3, cat: 'code', name: 'CMS plugins',
+    { id: 'plugins', kind: 'levelled', era: 3, cat: 'code', name: 'CMS plugins', noStaff: true, // a trade-off: staff leave it to you
       desc: '+15% affiliate buyers, but +10% requests and +10% queries per visitor',
       baseCost: 2e5, growth: 1.25, upkeep: 1, effects: [
         { stat: 'affiliate.conversion', op: 'pct', value: 0.15 },
@@ -374,6 +398,9 @@ const CONTENT = {
       baseCost: 5e5, growth: 1.3, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 10 }, { stat: 'ads.costMult', op: 'pct', value: 4 }] },
 
     /* ---------- Era 4: Online Store (horizontal scaling, CDN, checkout writes; costs ~1,000x era 3) ---------- */
+    { id: 'tickets', kind: 'tap', era: 4, cat: 'reliability', name: 'Answer support tickets',
+      desc: '60s: reputation climbs 2x faster, +5% orders', cooldown: 20, onTap: [{ op: 'mod', duration: 60, effects: [
+        { stat: 'reputation.gainRate', op: 'pct', value: 1 }, { stat: 'orders.conversion', op: 'pct', value: 0.05 }] }] },
     { id: 'loadbalancer', kind: 'levelled', era: 4, cat: 'compute', name: 'Load balancer', baseName: 'None (DNS round-robin)',
       tiers: [
         { name: 'Load balancer', era: 4, cost: 5e7, upkeep: 500, desc: 'Every server gives full capacity; dead ones are pulled out',
@@ -665,6 +692,8 @@ const CHANNELS = ['organic', 'paid', 'referral', 'direct'];
 const REPUTATION_CHANNELS = ['organic', 'referral'];
 // Resources the throughput sim checks every tick: load = demand / capacity (CONTENT.resources)
 const RESOURCES = Object.keys(CONTENT.resources);
+// Upgrade categories hires level for free: one stat 'staff.levels.<cat>' each (the Team tab)
+const STAFF_CATS = Object.keys(CONTENT.stats).filter(k => k.startsWith('staff.levels.')).map(k => k.slice('staff.levels.'.length));
 // Resources only buyers use (checkout): overload loses orders, not visitors
 const CHECKOUT_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].checkout);
 
@@ -788,6 +817,13 @@ function validateContent(C) {
     if (u.onBuy && !(['levelled', 'oneoff'].includes(u.kind) && Array.isArray(u.onBuy)
         && u.onBuy.every(op => op.op === 'set' && BUY_TARGETS.includes(op.target) && num(op.value)))) err(w, 'bad onBuy');
   }
+  // Staff stats must point at something: 'auto.<id>' at a tap, 'staff.levels.<cat>' at a category with levelled rows
+  for (const k of Object.keys(C.stats)) {
+    if (k.startsWith('auto.') && C.upgrades.find(u => u.id === k.slice(5))?.kind !== 'tap') err(`stat ${k}`, 'auto.<id> needs a tap with that id');
+    if (k.startsWith('staff.levels.') && !C.upgrades.some(u => u.cat === k.slice(13) && u.kind === 'levelled' && !u.tiers))
+      err(`stat ${k}`, 'staff.levels.<cat> needs levelled rows with that cat');
+  }
+  for (const u of C.upgrades) if (u.noStaff != null && u.noStaff !== true) err(`upgrade ${u.id}`, 'noStaff must be true or left out');
   const res = C.resources || {};
   if (!Object.keys(res).length) err('resources', 'needs at least one resource');
   for (const [id, r] of Object.entries(res)) {

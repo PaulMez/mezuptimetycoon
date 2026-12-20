@@ -123,6 +123,16 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 .upgrade-cost { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .upgrade.fixes { border-color: var(--warn); }
 .tag { font-size: 11px; color: var(--warn); font-weight: 600; }
+.upgrade-status { font-size: 12px; color: var(--good); }
+
+/* --- upgrade tabs: Build, Code, Grow, Secure, Team --- */
+.tabs { position: sticky; top: -12px; z-index: 1; display: flex; gap: 6px; margin: 4px -14px 0; padding: 6px 14px; background: var(--bg); }
+.tab { position: relative; flex: 1; min-height: 36px; padding: 0 4px; border: 1px solid var(--panel-2); border-radius: 999px;
+       background: var(--panel); color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.tab.on { border-color: var(--info); color: var(--info); }
+.tab-dot { position: absolute; top: 4px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--info); }
+.tab-dot.fix { background: var(--warn); }
+.tab-note { font-size: 12px; color: var(--muted); }
 #log { font-size: 13px; color: var(--muted); min-height: 1.4em; }
 
 /* --- era card: current business, the gate to the next era --- */

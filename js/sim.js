@@ -178,6 +178,52 @@ const Sim = {
     return true;
   },
 
+  /* --- staff (the Team tab, designdoc Module 4): hires tap for you or level upgrades for free --- */
+  /** Taps per second staff do of tap a (0 = none). */
+  autoRate(a) { return CONTENT.stats['auto.' + a.id] ? this.stat('auto.' + a.id) : 0; },
+  /** Staff keep a timed tap's effect running non-stop: they tap it at least once per duration. */
+  alwaysOn(a) { const op = a.onTap?.find(o => o.op === 'mod'); return !!op && this.autoRate(a) * op.duration >= 1; },
+  /** Free levels per second staff ship in upgrade category cat. */
+  staffRate(cat) { return this.stat('staff.levels.' + cat); },
+  /** The row staff level next in cat: the cheapest one buyable now (levelled, untiered, no group, not noStaff). */
+  staffTarget(cat) {
+    let best = null, bestCost = Infinity;
+    for (const d of OWNABLE) {
+      if (d.cat !== cat || d.kind !== 'levelled' || d.tiers || d.group || d.noStaff) continue;
+      if (!this.available(d) || this.maxed(d.id) || this.unmet(d)) continue;
+      const c = this.upgradeCost(d.id);
+      if (c < bestCost) { best = d; bestCost = c; }
+    }
+    return best;
+  },
+  /** Seconds until staff finish the next free level in cat (Infinity when nobody works on it). */
+  staffEta(cat) { const r = this.staffRate(cat); return r > 0 ? Math.max(0, 1 - (state.staff[cat] || 0)) / r : Infinity; },
+  /** One tick of staff: auto taps, then free levels. */
+  stepStaff(dt) {
+    for (const a of TAPS) {
+      const rate = this.autoRate(a);
+      if (rate <= 0) continue;
+      // Staff who keep a timed tap on start it at once (just hired, or after a load), then keep tapping
+      if (this.alwaysOn(a) && !this.modLeft(a.id) && this.applyTap(a, true)) { state.autoTimers[a.id] = 0; continue; }
+      state.autoTimers[a.id] = (state.autoTimers[a.id] || 0) + rate * dt;
+      while (state.autoTimers[a.id] >= 1) { state.autoTimers[a.id] -= 1; this.applyTap(a, true); }
+    }
+    for (const cat of STAFF_CATS) {
+      const rate = this.staffRate(cat);
+      if (rate <= 0) continue;
+      state.staff[cat] += rate * dt;
+      while (state.staff[cat] >= 1) {
+        const d = this.staffTarget(cat);
+        if (!d) { state.staff[cat] = 1; break; } // nothing left to level: wait, ready for the next one
+        state.staff[cat] -= 1;
+        state.upgrades[d.id] += 1;
+        for (const op of d.onBuy || []) state[op.target] = op.value;
+        this.dirty();
+        this.say(`🧑‍💻 Your team shipped ${d.name} Lv ${state.upgrades[d.id]} for free`);
+      }
+    }
+  },
+
   /* --- derived numbers --- */
   /** Search traffic before reputation (also sizes share bursts). The audience grows while the site is up. */
   searchTraffic() {
@@ -661,13 +707,8 @@ const Sim = {
     // Events: forecast, triggers, warnings, durations (js/events.js)
     Events.tick(dt);
 
-    // Staff doing taps automatically (stat 'auto.<tap id>' = taps per second)
-    for (const a of TAPS) {
-      const rate = CONTENT.stats['auto.' + a.id] ? this.stat('auto.' + a.id) : 0;
-      if (rate <= 0) continue;
-      state.autoTimers[a.id] = (state.autoTimers[a.id] || 0) + rate * dt;
-      while (state.autoTimers[a.id] >= 1) { state.autoTimers[a.id] -= 1; this.applyTap(a, true); }
-    }
+    // Staff: taps done automatically (stat 'auto.<tap id>'), free levels (stat 'staff.levels.<cat>')
+    this.stepStaff(dt);
 
     // Sliders cost money every second; switch off when broke
     let sliderSpend = 0;

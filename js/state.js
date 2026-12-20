@@ -51,6 +51,7 @@ function newState() {
     eventCooldowns: {}, // seconds left per event response id
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
+    staff: Object.fromEntries(STAFF_CATS.map(c => [c, 0])), // progress (0..1) toward the next free level per category
     upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
     sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.start ?? s.min])),
     era: 1,
