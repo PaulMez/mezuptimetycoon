@@ -1,0 +1,212 @@
+tasks:
+  # --- M0: Phone skeleton (designdoc Module 1) ---
+  - id: task-01
+    name: Build single-file game skeleton with fixed 10Hz sim loop
+    description: "Create index.html (inline JS/CSS, no build step) with separate sections for sim engine, content data, UI and save system, a 10Hz fixed sim tick decoupled from requestAnimationFrame, and placeholder gameplay: a 'Serve a request' button earning $1 plus one upgrade at $0.1/s per level costing 10 * 1.15^level. Portrait, mobile-first layout with 44px tap targets, safe-area padding, no pinch zoom, and the build version shown on screen."
+    status: done
+    size: medium
+    priority: high
+    dependencies: []
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-02
+    name: Add localStorage save, export/import and offline catch-up
+    description: "Save to localStorage every 10s and on visibilitychange with a saveVersion field and migrate() stub, export/import the save as a base64 string, and on load simulate time since last save (cap 8h for now, per designdoc Module 1). Acceptance: closing and reopening the page on a phone shows money kept growing while away."
+    status: ready
+    size: medium
+    priority: high
+    dependencies: [task-01]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-03
+    name: Add hidden debug panel
+    description: "Open a debug panel by tapping the version label 5 times, with game speed x1/x10/x100, add money, jump to any era, trigger any event and reset save."
+    status: ready
+    size: small
+    priority: high
+    dependencies: [task-01, task-02]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-04
+    name: Publish skeleton as a private link for phone testing
+    description: "Publish index.html as a private Claude-hosted page (designdoc Module 1, option A) so it can be opened on the phone and added to the home screen; confirm the version label updates on refresh."
+    status: ready
+    size: small
+    priority: high
+    dependencies: [task-01, task-02, task-03]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M1: Era 1 playable (Modules 2 and 4) ---
+  - id: task-05
+    name: Define content data schema for upgrades, eras and events
+    description: "Design the content data object (upgrade kind: tap/levelled/one-off/slider, era, base cost, growth rate g, effect, upkeep, levels; era gates; event definitions) and fill in era 1 rows from the designdoc Module 4 catalogue. Balancing must be possible by editing numbers only."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: [task-01]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-06
+    name: Implement throughput sim (traffic, capacity, bottleneck, revenue)
+    description: "Each tick compute visitors/s (organic+paid+referral+direct), per-resource load = demand/capacity for compute, bandwidth and storage, the max-load bottleneck, latency/bounce above 70% load, drops above 100%, and revenue = served * conversion * value (designdoc Module 2 formulas). Include reputation multiplying organic/referral traffic, upgrade upkeep, and a trickle income that always exceeds starting upkeep."
+    status: ready
+    size: large
+    priority: medium
+    dependencies: [task-05]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-07
+    name: Startup setup screen (name, domain, niche)
+    description: "At the start of a run, let the player name the startup, pick a domain (e.g. bytebakery.com) and choose an era 1 niche variant; store these in game state for use in flavour text and the browser-bar mock."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: [task-02]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-08
+    name: Era 1 tap action and upgrade list UI with status bar
+    description: "Wire the 'Write a blog post' tap button and the era 1 upgrades from content data into a plain list UI with a status bar (cash, net $/s, visitors/s, uptime %, Healthy/Slow/Down) and a bottleneck indicator. Upgrade cards show cost, plain-number effect ('+120 req/s'), whether they fix the current bottleneck, and short number notation (1.2K, 3.4M, then aa, ab)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: [task-06]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M2: Waves and decay (Module 5) ---
+  - id: task-09
+    name: Event system with forecast strip and first three events
+    description: "Build a data-driven event engine (warning time, duration, effect, prepared-by modifiers, tap responses) and a forecast strip of upcoming waves, then implement front-page spike, disk full and SSL expiry from the designdoc Module 5 table."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-06, task-08]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-10
+    name: Decay, two-stage crashes and 'while you were away' summary
+    description: "Add decay (organic growth outpacing capacity, storage filling, tech debt, expiries) and crashes: within a ~15 min grace period income pauses and reputation drains; past it customers leave, capped at 25% per absence. Offline sim runs until the first crash point (base cap 4h, extendable to 24h) and shows a summary of earnings, events and the crash cause."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-09]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M3: Eras 2 to 4 (Module 3) ---
+  - id: task-11
+    name: Era progression system and gates
+    description: "Implement era advancement with mixed money/skill gates from the designdoc Module 3 table (e.g. $500 earned, 100 sales, 10,000 visitors a day), per-era revenue models, and the ~1,000x cost step per era; earlier upgrades keep working."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-06]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-12
+    name: Add eras 2 to 4 content and mechanics
+    description: "Add era 2-4 upgrades, providers and mechanics: conversion and product sales, VPS, the database and page cache, load balancer with horizontal scaling, CDN and in-memory cache (Reddish), checkout writes bottleneck and the Black Friday event."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-11, task-09]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-13
+    name: Hiring staff to automate taps
+    description: "Implement the Team tab with the first hires (Freelance writer, Virtual assistant, Developer, Support agent) automating their tap actions or slowly levelling upgrades, per designdoc Module 4 Team table."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-12]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-14
+    name: Hosting models with trade-offs
+    description: "Implement the designdoc Module 2 hosting models (shared, VPS, dedicated, on-demand, reserved, serverless, colocation, own DC) with upfront/running costs, provisioning delays, spike bills and hardware-failure eligibility, unlocked by era."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-11]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M4: Traffic map and graphics (Module 7) ---
+  - id: task-15
+    name: Live traffic map with flowing request dots
+    description: "Render a traffic map over ~half the screen: visitors left, stack in the middle (proxy, LB, servers, cache, DB), revenue right, with green/amber/red dots for served/slow/dropped, a pulsing bottleneck component, and tap-a-component to open its upgrades. Must hold 60fps on a phone."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-08, task-12]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-16
+    name: Visual style, sound and haptics pass
+    description: "Apply the chosen visual style (blocked on the user's inspiration references and abstract vs pixel art vs isometric decision) plus haptic tap feedback, purchase sounds and a crash alarm, keeping key controls in the bottom two thirds."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-15]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M5: Balancing tool (Module 6) ---
+  - id: task-17
+    name: Headless balancing bot
+    description: "Run the sim engine headlessly with a bot that always buys the best-value upgrade at very high speed and reports time to reach each era. Requires the sim engine to be importable without the UI."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-11]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-18
+    name: Tune eras 1 to 4 to target times
+    description: "Use the balancing bot to tune costs and growth rates (g 1.07-1.15, x2 milestones at levels 10/25/50/100) so eras 1-4 hit 20 min / 2 h / 1 day targets and the next affordable thing is never >5 min away while active."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-17, task-12]
+    created_date: 2026-12-20
+    recurring: false
+
+  # --- M6: Eras 5 to 9 and prestige ---
+  - id: task-19
+    name: Add eras 5 to 9 content
+    description: "Add eras 5-9 upgrades, providers and events (queues, read replicas, microservices, Kubernetes autoscaling, security tier, DDoS, multi-AZ, multi-region, data-centre outages, own data centres) from designdoc Modules 3-5."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-12, task-14]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-20
+    name: IPO prestige and Founder Experience
+    description: "At the era 9 IPO (or an acquisition offer from era 6), reset the run and award Founder Experience points for permanent bonuses (starting cash, cheaper hires, better variants), tuned so each run reaches era 9 about twice as fast."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-19]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-21
+    name: Move to Git repo with auto-deploy if single file gets unwieldy
+    description: "When index.html outgrows a single file, split into modules and set up Cloudflare Pages or GitHub Pages auto-deploy on push (designdoc Module 1, option B)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-04]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-22
+    name: Era 1 gameplay prototype with multiple player levers
+    description: "Per user feedback, the site serves visitors on its own (no 'serve a request' clicker); the player grows it through several actions with cooldowns (write post, share on social, send newsletter, maintenance, paid ads toggle) plus 8 levelled upgrades, with bandwidth load and site health meters in index.html. Early slice of task-06/task-08; storage, reputation and the startup setup screen still to do there."
+    status: done
+    size: medium
+    priority: high
+    dependencies: [task-01]
+    created_date: 2026-12-20
+    recurring: false

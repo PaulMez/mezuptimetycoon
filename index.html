@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0f1419">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Uptime Tycoon</title>
+<style>
+  /* ============================================================
+     STYLES
+     ============================================================ */
+  :root {
+    --bg: #0f1419;
+    --panel: #1a2129;
+    --panel-2: #232c36;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --good: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+    --info: #58a6ff;
+    --tap: 44px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  button { font: inherit; color: inherit; }
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  /* --- status bar --- */
+  header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padding: 10px 14px 12px; }
+  .stats { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; }
+  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .stat-value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat-value.big { font-size: 24px; }
+  .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+
+  .meter { margin-top: 10px; }
+  .meter-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .bar { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; border-radius: 4px; transition: width .2s, background-color .2s; }
+
+  /* --- scrolling middle --- */
+  main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .section-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 4px 0 0; }
+  .upgrade {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: var(--tap); padding: 10px 12px;
+    border: 1px solid var(--panel-2); border-radius: 12px;
+    background: var(--panel); text-align: left; cursor: pointer;
+  }
+  .upgrade:disabled { opacity: .45; cursor: default; }
+  .upgrade:not(:disabled):active { background: var(--panel-2); }
+  .upgrade-name { font-weight: 600; }
+  .upgrade-effect { font-size: 13px; color: var(--muted); }
+  .upgrade-cost { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .upgrade.fixes { border-color: var(--warn); }
+  .tag { font-size: 11px; color: var(--warn); font-weight: 600; }
+  #log { font-size: 13px; color: var(--muted); min-height: 1.4em; }
+
+  /* --- actions (thumb zone) --- */
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 14px 4px; background: var(--bg); border-top: 1px solid var(--panel-2); }
+  .action {
+    position: relative; overflow: hidden;
+    min-height: 64px; padding: 8px 10px;
+    border: 1px solid var(--panel-2); border-radius: 14px;
+    background: var(--panel); text-align: left; cursor: pointer;
+  }
+  .action:active:not(:disabled) { transform: scale(.98); }
+  .action:disabled { cursor: default; }
+  .action .cd { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255,255,255,.06); pointer-events: none; }
+  .action .a-name { position: relative; font-weight: 700; font-size: 15px; }
+  .action .a-desc { position: relative; font-size: 12px; color: var(--muted); }
+  .action.on { border-color: var(--info); }
+  .action.urgent { border-color: var(--bad); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { border-color: var(--panel-2); } }
+
+  footer { display: flex; justify-content: center; }
+  #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="stats">
+      <div><div class="stat-label">Cash</div><div class="stat-value big" id="money">$0</div><div class="stat-label" id="income">$0/s</div></div>
+      <div><div class="stat-label">Visitors</div><div class="stat-value" id="visitors">0/s</div><div class="stat-label" id="dropped"></div></div>
+      <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div><div class="stat-label" id="subs">0 subs</div></div>
+    </div>
+    <div class="meter">
+      <div class="meter-row"><span>Bandwidth load</span><span id="load-text">0%</span></div>
+      <div class="bar"><div id="load-bar"></div></div>
+    </div>
+    <div class="meter">
+      <div class="meter-row"><span>Site health</span><span id="health-text">100%</span></div>
+      <div class="bar"><div id="health-bar"></div></div>
+    </div>
+  </header>
+  <main>
+    <div id="log"></div>
+    <div class="section-title">Upgrades</div>
+    <div id="upgrades" style="display:flex;flex-direction:column;gap:8px"></div>
+  </main>
+  <div class="actions" id="actions"></div>
+  <footer><button id="version" type="button"></button></footer>
+</div>
+
+<script>
+'use strict';
+
+/* ============================================================
+   CONFIG
+   ============================================================ */
+const VERSION = '0.2.0';
+const TICK_RATE = 10;
+const TICK_DT = 1 / TICK_RATE;
+const MAX_TICKS_PER_FRAME = 250;
+
+/* ============================================================
+   CONTENT DATA — all balancing lives here, not in code
+   Era 1: a personal blog on shared hosting, earning from banner ads.
+   ============================================================ */
+const CONTENT = {
+  base: {
+    organic: 0.5,            // visitors/s from search with zero posts
+    perPost: 0.1,            // visitors/s each blog post adds (before SEO)
+    bandwidth: 3,            // visitors/s the starting plan can serve
+    revenuePerVisitor: 0.10, // $ per served visitor from banner ads
+    healthDecay: 0.25,       // health % lost per second
+    signupRate: 0.01,        // share of served visitors who join the newsletter
+  },
+
+  // Tap actions: each is a different lever with its own cooldown and trade-off.
+  actions: [
+    { id: 'write',      name: 'Write a post',     cooldown: 4,  desc: '+permanent search traffic' },
+    { id: 'share',      name: 'Share on social',  cooldown: 25, desc: 'Traffic burst for 20s', duration: 20 },
+    { id: 'newsletter', name: 'Send newsletter',  cooldown: 60, desc: 'Subscribers visit for 30s', duration: 30 },
+    { id: 'maintain',   name: 'Do maintenance',   cooldown: 3,  desc: '+35% site health', restore: 35 },
+    { id: 'ads',        name: 'Paid ads',         cooldown: 0,  desc: 'Toggle: buy visitors', toggle: true, costPerSec: 0.15, visitors: 2 },
+  ],
+
+  // Levelled upgrades: cost = baseCost * growth^level
+  upgrades: [
+    { id: 'bandwidth', name: 'Bandwidth plan',        baseCost: 5,   growth: 1.15, effect: 'bandwidth', amount: 2,    unit: '+2 visitors/s capacity' },
+    { id: 'seo',       name: 'SEO tweaks',            baseCost: 15,  growth: 1.18, effect: 'seo',       amount: 0.25, unit: '+25% search traffic' },
+    { id: 'adlayout',  name: 'Better ad placement',   baseCost: 25,  growth: 1.2,  effect: 'revenue',   amount: 0.2,  unit: '+20% $ per visitor' },
+    { id: 'signup',    name: 'Newsletter signup form',baseCost: 20,  growth: 1.2,  effect: 'signup',    amount: 0.5,  unit: '+50% signups' },
+    { id: 'social',    name: 'Social media presence', baseCost: 30,  growth: 1.2,  effect: 'social',    amount: 0.5,  unit: '+50% share bursts' },
+    { id: 'adtarget',  name: 'Ad targeting',          baseCost: 30,  growth: 1.2,  effect: 'adEff',     amount: 0.5,  unit: '+50% visitors per ad $' },
+    { id: 'autoupdate',name: 'Auto-updates',          baseCost: 40,  growth: 1.35, effect: 'decay',     amount: 0.2,  unit: '-20% health decay', max: 4 },
+    { id: 'writer',    name: 'Freelance writer',      baseCost: 100, growth: 1.25, effect: 'writer',    amount: 1,    unit: 'Writes a post every 30s (each level)' },
+  ],
+
+  eras: [],
+  events: [],
+};
+
+/* ============================================================
+   GAME STATE
+   ============================================================ */
+function newState() {
+  return {
+    money: 0,
+    totalEarned: 0,
+    posts: 0,
+    subscribers: 0,
+    health: 100,
+    adsOn: false,
+    boosts: [],   // { source, visitors, remaining }
+    cooldowns: Object.fromEntries(CONTENT.actions.map(a => [a.id, 0])),
+    upgrades: Object.fromEntries(CONTENT.upgrades.map(u => [u.id, 0])),
+    writerTimer: 0,
+    simTime: 0,
+  };
+}
+let state = newState();
+
+/* ============================================================
+   SIM ENGINE — pure game logic, no DOM access
+   ============================================================ */
+const Sim = {
+  speed: 1,
+  last: {},       // snapshot of the most recent tick, for the UI
+  messages: [],   // short event log lines for the UI
+
+  def(id)    { return CONTENT.upgrades.find(u => u.id === id); },
+  action(id) { return CONTENT.actions.find(a => a.id === id); },
+  lvl(id)    { return state.upgrades[id]; },
+  // Sum of (level * amount) over upgrades with this effect
+  bonus(effect) {
+    let b = 0;
+    for (const u of CONTENT.upgrades) if (u.effect === effect) b += state.upgrades[u.id] * u.amount;
+    return b;
+  },
+
+  say(text) { this.messages.push(text); if (this.messages.length > 1) this.messages.shift(); },
+
+  upgradeCost(id) { const d = this.def(id); return d.baseCost * Math.pow(d.growth, state.upgrades[id]); },
+  maxed(id) { const d = this.def(id); return d.max != null && state.upgrades[id] >= d.max; },
+
+  buy(id) {
+    if (this.maxed(id)) return false;
+    const cost = this.upgradeCost(id);
+    if (state.money < cost) return false;
+    state.money -= cost;
+    state.upgrades[id] += 1;
+    return true;
+  },
+
+  /* --- derived numbers --- */
+  organic()   { const b = CONTENT.base; return (b.organic + state.posts * b.perPost) * (1 + this.bonus('seo')); },
+  capacity()  { return (CONTENT.base.bandwidth + this.bonus('bandwidth')) * (0.4 + 0.6 * state.health / 100); },
+  revenuePerVisitor() { return CONTENT.base.revenuePerVisitor * (1 + this.bonus('revenue')); },
+  adVisitors() { return this.action('ads').visitors * (1 + this.bonus('adEff')); },
+  shareBurst() { return Math.max(3, this.organic() * 2) * (1 + this.bonus('social')); },
+  newsletterBurst() { return state.subscribers * 0.1; },
+
+  /* --- actions --- */
+  ready(id) { return state.cooldowns[id] <= 0; },
+
+  doAction(id) {
+    const a = this.action(id);
+    if (a.toggle) {
+      state.adsOn = !state.adsOn;
+      return true;
+    }
+    if (!this.ready(id)) return false;
+    switch (id) {
+      case 'write':
+        state.posts += 1;
+        break;
+      case 'share': {
+        const v = this.shareBurst();
+        state.boosts.push({ source: 'share', visitors: v, remaining: a.duration });
+        this.say(`Shared! +${fmtNum(v)} visitors/s for ${a.duration}s`);
+        break;
+      }
+      case 'newsletter': {
+        if (state.subscribers < 1) { this.say('No subscribers yet. Get visitors first.'); return false; }
+        const v = this.newsletterBurst();
+        state.boosts.push({ source: 'newsletter', visitors: v, remaining: a.duration });
+        this.say(`Newsletter sent to ${fmtNum(state.subscribers)} subs: +${fmtNum(v)} visitors/s`);
+        break;
+      }
+      case 'maintain':
+        state.health = Math.min(100, state.health + a.restore);
+        break;
+    }
+    state.cooldowns[id] = a.cooldown;
+    return true;
+  },
+
+  /** Advance the simulation by exactly one fixed tick. */
+  tick() {
+    const dt = TICK_DT;
+    const ads = this.action('ads');
+
+    // Cooldowns and boosts
+    for (const id in state.cooldowns) state.cooldowns[id] = Math.max(0, state.cooldowns[id] - dt);
+    for (const b of state.boosts) b.remaining -= dt;
+    state.boosts = state.boosts.filter(b => b.remaining > 0);
+
+    // Hired writer
+    const writers = this.lvl('writer');
+    if (writers > 0) {
+      state.writerTimer += dt * writers;
+      while (state.writerTimer >= 30) { state.writerTimer -= 30; state.posts += 1; }
+    }
+
+    // Paid ads: switch off automatically when broke
+    let adSpend = 0;
+    if (state.adsOn) {
+      adSpend = ads.costPerSec * dt;
+      if (state.money < adSpend) { state.adsOn = false; adSpend = 0; this.say('Out of cash, ads paused'); }
+    }
+
+    // Demand
+    const organic = this.organic();
+    const boost = state.boosts.reduce((s, b) => s + b.visitors, 0);
+    const paid = state.adsOn ? this.adVisitors() : 0;
+    const demand = organic + boost + paid;
+
+    // Health decays; at 0 the site is down
+    const prevHealth = state.health;
+    state.health = Math.max(0, state.health - CONTENT.base.healthDecay * (1 - this.bonus('decay')) * dt);
+    if (prevHealth > 0 && state.health === 0) this.say('Site is DOWN! Do maintenance!');
+
+    // Capacity and bottleneck
+    const cap = state.health > 0 ? this.capacity() : 0;
+    const load = cap > 0 ? demand / cap : Infinity;
+    // Slow above 70% load: some visitors bounce
+    const bounce = load <= 0.7 ? 0 : Math.min(0.3, (Math.min(load, 1) - 0.7));
+    const served = Math.min(demand, cap) * (1 - bounce);
+    const dropped = Math.max(0, demand - cap);
+
+    // Revenue and newsletter growth
+    const revenue = served * this.revenuePerVisitor();
+    state.subscribers += served * CONTENT.base.signupRate * (1 + this.bonus('signup')) * dt;
+
+    state.money += revenue * dt - adSpend;
+    state.totalEarned += revenue * dt;
+    state.simTime += dt;
+
+    this.last = {
+      demand, served, dropped, cap, load,
+      income: revenue - (state.adsOn ? ads.costPerSec : 0),
+    };
+  },
+};
+
+/* ============================================================
+   SAVE SYSTEM — placeholder; implemented in task-02
+   ============================================================ */
+const Save = {
+  load() { /* task-02 */ },
+  save() { /* task-02 */ },
+};
+
+/* ============================================================
+   FORMATTING
+   ============================================================ */
+const SUFFIXES = ['', 'K', 'M', 'B', 'T'];
+function fmtNum(n) {
+  if (!isFinite(n)) return '∞';
+  if (n < 1000) return n < 10 ? n.toFixed(n % 1 === 0 ? 0 : 1) : Math.floor(n).toString();
+  const tier = Math.floor(Math.log10(n) / 3);
+  const scaled = n / Math.pow(1000, tier);
+  let suffix;
+  if (tier < SUFFIXES.length) suffix = SUFFIXES[tier];
+  else {
+    const i = tier - SUFFIXES.length;
+    suffix = String.fromCharCode(97 + Math.floor(i / 26) % 26) + String.fromCharCode(97 + i % 26);
+  }
+  return scaled.toFixed(scaled < 100 ? 1 : 0) + suffix;
+}
+function fmtMoney(n) {
+  const sign = n < 0 ? '-' : '';
+  n = Math.abs(n);
+  return sign + '$' + (n < 10 ? n.toFixed(2) : fmtNum(n));
+}
+
+/* ============================================================
+   UI — reads state, forwards input to Sim
+   ============================================================ */
+const $ = id => document.getElementById(id);
+
+const UI = {
+  el: {},
+
+  init() {
+    for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-text', 'load-bar',
+                      'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version']) this.el[id] = $(id);
+    this.el.version.textContent = 'v' + VERSION;
+
+    this.el.actionBtns = {};
+    for (const a of CONTENT.actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'action';
+      btn.innerHTML = `<div class="cd"></div><div class="a-name"></div><div class="a-desc"></div>`;
+      btn.querySelector('.a-name').textContent = a.name;
+      btn.querySelector('.a-desc').textContent = a.desc;
+      btn.addEventListener('click', () => Sim.doAction(a.id));
+      this.el.actions.appendChild(btn);
+      this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), desc: btn.querySelector('.a-desc') };
+    }
+
+    this.el.upgradeRows = {};
+    for (const d of CONTENT.upgrades) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'upgrade';
+      btn.innerHTML = `<div><div class="upgrade-name"></div><div class="upgrade-effect"></div></div><div class="upgrade-cost"></div>`;
+      btn.addEventListener('click', () => Sim.buy(d.id));
+      this.el.upgrades.appendChild(btn);
+      this.el.upgradeRows[d.id] = {
+        btn, name: btn.querySelector('.upgrade-name'),
+        effect: btn.querySelector('.upgrade-effect'), cost: btn.querySelector('.upgrade-cost'),
+      };
+    }
+  },
+
+  render() {
+    const L = Sim.last;
+    if (L.demand == null) return;
+
+    this.el.money.textContent = fmtMoney(state.money);
+    this.el.income.textContent = fmtMoney(L.income) + '/s';
+    this.el.income.className = 'stat-label ' + (L.income < 0 ? 'bad' : 'good');
+    this.el.visitors.textContent = fmtNum(L.served) + '/s';
+    this.el.dropped.textContent = L.dropped > 0.05 ? `${fmtNum(L.dropped)}/s dropped` : '';
+    this.el.dropped.className = 'stat-label bad';
+    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts`;
+
+    // Status
+    let status = 'Healthy', cls = 'good';
+    if (state.health <= 0) { status = 'DOWN'; cls = 'bad'; }
+    else if (L.load > 1) { status = 'Overloaded'; cls = 'bad'; }
+    else if (L.load > 0.7 || state.health < 40) { status = 'Slow'; cls = 'warn'; }
+    this.el.status.textContent = status;
+    this.el.status.className = 'stat-value ' + cls;
+
+    // Meters
+    const loadPct = isFinite(L.load) ? L.load * 100 : 100;
+    this.el['load-text'].textContent = isFinite(L.load) ? `${Math.round(loadPct)}%  (${fmtNum(L.demand)} / ${fmtNum(L.cap)} per s)` : 'offline';
+    this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
+    this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
+    this.el['health-text'].textContent = Math.ceil(state.health) + '%';
+    this.el['health-bar'].style.width = state.health + '%';
+    this.el['health-bar'].style.background = state.health < 25 ? 'var(--bad)' : state.health < 50 ? 'var(--warn)' : 'var(--good)';
+
+    this.el.log.textContent = Sim.messages[Sim.messages.length - 1] || 'Your blog is live. Grow it!';
+
+    // Actions
+    for (const a of CONTENT.actions) {
+      const r = this.el.actionBtns[a.id];
+      if (a.toggle) {
+        r.btn.classList.toggle('on', state.adsOn);
+        r.desc.textContent = state.adsOn
+          ? `ON: -${fmtMoney(a.costPerSec)}/s, +${fmtNum(Sim.adVisitors())} visitors/s`
+          : `OFF: ${fmtMoney(a.costPerSec)}/s for +${fmtNum(Sim.adVisitors())} visitors/s`;
+        continue;
+      }
+      const cd = state.cooldowns[a.id];
+      r.cd.style.width = a.cooldown ? (cd / a.cooldown * 100) + '%' : '0';
+      r.btn.disabled = cd > 0;
+      r.btn.style.opacity = cd > 0 ? 0.6 : 1;
+      if (a.id === 'maintain') r.btn.classList.toggle('urgent', state.health < 25);
+      if (a.id === 'newsletter') r.desc.textContent = state.subscribers >= 1 ? `+${fmtNum(Sim.newsletterBurst())} visitors/s for 30s` : 'Needs subscribers';
+      if (a.id === 'share') r.desc.textContent = `+${fmtNum(Sim.shareBurst())} visitors/s for 20s`;
+    }
+
+    // Upgrades; flag the ones that fix the current bottleneck
+    const bottleneck = L.load > 0.9 ? 'bandwidth' : state.health < 40 ? 'decay' : null;
+    for (const d of CONTENT.upgrades) {
+      const r = this.el.upgradeRows[d.id];
+      const maxed = Sim.maxed(d.id);
+      const cost = Sim.upgradeCost(d.id);
+      r.name.textContent = `${d.name} (Lv ${state.upgrades[d.id]}${d.max ? '/' + d.max : ''})`;
+      const fixes = d.effect === bottleneck;
+      r.effect.innerHTML = '';
+      r.effect.textContent = d.unit;
+      if (fixes) { const t = document.createElement('div'); t.className = 'tag'; t.textContent = 'Fixes your bottleneck'; r.effect.appendChild(t); }
+      r.btn.classList.toggle('fixes', fixes);
+      r.cost.textContent = maxed ? 'MAX' : fmtMoney(cost);
+      r.btn.disabled = maxed || state.money < cost;
+    }
+  },
+};
+
+/* ============================================================
+   MAIN LOOP — fixed-step sim, rendering on requestAnimationFrame
+   ============================================================ */
+const Loop = {
+  last: 0,
+  acc: 0,
+  start() { this.last = performance.now(); requestAnimationFrame(t => this.frame(t)); },
+  frame(now) {
+    const elapsed = Math.min((now - this.last) / 1000, 1);
+    this.last = now;
+    this.acc += elapsed * Sim.speed;
+    let ticks = 0;
+    while (this.acc >= TICK_DT && ticks < MAX_TICKS_PER_FRAME) { Sim.tick(); this.acc -= TICK_DT; ticks++; }
+    if (ticks === MAX_TICKS_PER_FRAME) this.acc = 0;
+    UI.render();
+    requestAnimationFrame(t => this.frame(t));
+  },
+};
+
+/* ============================================================
+   BOOT
+   ============================================================ */
+Save.load();
+UI.init();
+Sim.tick();
+Loop.start();
+</script>
+</body>
+</html>
