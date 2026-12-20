@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Uptime Tycoon</title>
+<meta name="claude:search" content="An idle tycoon game about running a website: visitors arrive on their own and you grow the site with posts, social shares, newsletters, ads, maintenance and upgrades while watching bandwidth load and site health. Dark, phone-first portrait layout with progress that keeps growing while you are away. Similar to incremental clicker and management sims.">
 <style>
   /* ============================================================
      STYLES
@@ -184,7 +185,7 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
@@ -475,8 +476,14 @@ const Save = {
 
   /** Load from localStorage and simulate the time away. */
   load() {
-    let raw;
-    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { return; }
+    let raw = null;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { /* storage blocked: fall back to host snapshot */ }
+    // The Claude host hands back a snapshot across republish reloads; use it if it is newer
+    const hot = this.hotSave;
+    if (typeof hot === 'string') {
+      const at = (j) => { try { return JSON.parse(j).savedAt || 0; } catch (e) { return -1; } };
+      if (!raw || at(hot) > at(raw)) raw = hot;
+    }
     if (!raw) return;
     try {
       const { state: loaded, savedAt } = this.unpack(raw);
@@ -536,6 +543,7 @@ const Save = {
       else this.resume();
     });
     window.addEventListener('pagehide', () => this.save());
+    window.claude?.hot?.snapshot?.(() => ({ save: this.pack() }));
   },
 
   /** Tab came back to the foreground without a reload (phone woke up, app switch). */
@@ -711,6 +719,15 @@ const Loop = {
 /* ============================================================
    BOOT
    ============================================================ */
+/** Sandboxed hosts block confirm(): first tap arms the button, a second tap within 3s confirms. */
+function confirmTap(btn, armedLabel) {
+  if (btn.dataset.armed) { clearTimeout(+btn.dataset.armed); delete btn.dataset.armed; btn.textContent = btn.dataset.label; return true; }
+  btn.dataset.label = btn.textContent;
+  btn.textContent = armedLabel;
+  btn.dataset.armed = setTimeout(() => { delete btn.dataset.armed; btn.textContent = btn.dataset.label; }, 3000);
+  return false;
+}
+
 const SaveUI = {
   init() {
     const dlg = $('save-dialog'), text = $('save-text'), msg = $('save-msg');
@@ -729,7 +746,7 @@ const SaveUI = {
     });
     $('import-btn').addEventListener('click', () => {
       if (!text.value.trim()) { show('Paste a save first.'); return; }
-      if (!confirm('Replace your current game with this save?')) return;
+      if (!confirmTap($('import-btn'), 'Tap again to replace game')) return;
       try { Save.importString(text.value); Sim.messages = []; Sim.say('Save imported.'); Sim.tick(); dlg.close(); }
       catch (e) { show('That save could not be read: ' + e.message); }
     });
@@ -776,7 +793,7 @@ const DebugUI = {
     for (const e of CONTENT.events) button('debug-events', e.name, () => { Sim.triggerEvent(e.id); dlg.close(); });
 
     $('debug-reset').addEventListener('click', () => {
-      if (!confirm('Delete your save and start over?')) return;
+      if (!confirmTap($('debug-reset'), 'Tap again to delete save')) return;
       Save.reset();
       Sim.speed = 1;
       Sim.say('Save reset.');
@@ -796,12 +813,17 @@ const DebugUI = {
   },
 };
 
-Save.init();
-UI.init();
-SaveUI.init();
-DebugUI.init();
-Sim.tick();
-Loop.start();
+function boot(data) {
+  Save.hotSave = data?.save;
+  Save.init();
+  UI.init();
+  SaveUI.init();
+  DebugUI.init();
+  Sim.tick();
+  Loop.start();
+}
+// On the Claude host, wait for any snapshot carried across a republish before loading
+if (window.claude?.hot?.ready) window.claude.hot.ready(boot); else boot(window.claude?.hot?.data);
 </script>
 </body>
 </html>
