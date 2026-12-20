@@ -7,6 +7,14 @@ const ROW = Object.fromEntries(CONTENT.upgrades.map(u => [u.id, u]));
 const OWNABLE = CONTENT.upgrades.filter(u => u.kind === 'levelled' || u.kind === 'oneoff');
 const TAPS = CONTENT.upgrades.filter(u => u.kind === 'tap');
 const SLIDERS = CONTENT.upgrades.filter(u => u.kind === 'slider');
+// Metrics tallied from revenue streams (e.g. sales), one counter each
+const TALLIES = [...new Set(Object.values(CONTENT.revenueModels).filter(m => !m.planned && m.counts).map(m => m.counts))];
+
+/** Rolling game day of served visitors and revenue, in windowBuckets slices. */
+function newWindow() {
+  const n = CONTENT.progression.windowBuckets;
+  return { i: 0, t: 0, served: Array(n).fill(0), revenue: Array(n).fill(0) };
+}
 
 function newState() {
   return {
@@ -28,6 +36,9 @@ function newState() {
     upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
     sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.min])),
     era: 1,
+    tally: Object.fromEntries(TALLIES.map(k => [k, 0])), // conversions counted for gates: sales, orders
+    window: newWindow(),
+    holds: {},     // seconds each 'for' condition of the current era's gate has held, by index
     simTime: 0,
     startup: null, // { name, domain, niche } from the setup screen; null until the player sets up a run
   };
