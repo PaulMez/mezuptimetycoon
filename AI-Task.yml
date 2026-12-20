@@ -226,7 +226,7 @@ tasks:
   - id: task-18
     name: Tune eras 1 to 4 to target times
     description: "Use the balancing bot to tune costs and growth rates (g 1.07-1.15, x2 milestones at levels 10/25/50/100) so eras 1-4 hit 20 min / 2 h / 1 day targets and the next affordable thing is never >5 min away while active."
-    status: in-progress
+    status: done
     size: medium
     priority: low
     dependencies: [task-17, task-12]
@@ -235,6 +235,7 @@ tasks:
     branch: meztui/task-18-tune-eras-1-to-4-to-target-times-0ae9
     worktree_path: .meztui/worktrees/sol-0ae9
     transcript: .meztui/transcripts/task-18-sol-db99066d.jsonl
+    completed_date: 2026-12-20T23:18:43Z
 
   # --- M6: Eras 5 to 9 and prestige ---
   - id: task-19
@@ -283,5 +284,21 @@ tasks:
     size: medium
     priority: high
     dependencies: [task-01]
+    created_date: 2026-12-20
+    recurring: false
+  - id: task-23
+    name: Finish balancing eras 3 to 9 (next-buy gap, downtime, cost growth range)
+    description: |-
+      Follow-up to task-18, which tuned eras 2 to 4 so they arrive on time (bot runs, seeds 1-3: era 2 at about 20m, era 3 at about 1h51m, era 4 at about 1 day). Three things are left:
+
+      1. Next-buy gap: the rule is that the next affordable useful purchase is never more than 5 minutes away. On current main the bot waits up to about 14 minutes late in era 3 and about 9 minutes late in era 4. Add or retune upgrades and costs so the gap stays under 5 minutes throughout eras 1 to 4, without moving the era arrival times off target.
+      2. Era 3 downtime: the bot loses 1.5 to 2.2 hours per run in era 3 to downtime from dead servers. Find out why (failure rates, missing or late fixes, or the bot's behaviour) and make era 3 playable without that much forced downtime.
+      3. Eras 5 to 9: the upgrade cost growth check (1.07 to 1.15 per level) is limited to eras 1 to 4 for now, because 24 upgrades in eras 5 to 9 have growth of 1.2 to 3. Retune those upgrades into the range, extend the check to all eras, and tune era 5 to 9 arrival times against the design doc's targets.
+
+      Use the balancing bot (tools/balance-bot.js, tools/engine.js) with several seeds. Keep all numbers in the CONTENT data (js/content.js). Another agent wrote a draft of this task on branch meztui/vex-166e in commit c65e892, which you can read for reference. Done means: the bot meets the 5-minute rule and era targets across seeds for every era, the growth check covers all eras and passes, the content checker and the CI bot run pass, the page loads at phone size with no console errors, and the version is bumped.
+    status: ready
+    size: large
+    priority: medium
+    dependencies: []
     created_date: 2026-12-20
     recurring: false
