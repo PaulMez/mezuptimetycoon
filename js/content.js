@@ -15,7 +15,8 @@
      In events, value may be [min, max]: rolled when the event fires.
      In sliders, effects scale with the setting.
 
-   stats     Every number the sim reads: 'group.name': { base, unit, desc }.
+   stats     Every number the sim reads: 'group.name': { base, unit, desc, max? }.
+             max: the most the stat can reach after modifiers (shares such as conversion rates).
 
    upgrades  One row per button (designdoc Module 4). Common fields:
                id, name, kind, era (first era it shows), cat (tab), desc
@@ -32,6 +33,8 @@
                              automatically (taps per second): staff, no cooldown. A timed 'mod' tap
                              is always on once staff tap it at least once per duration.
              kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
+                             growth 1.07 (things you buy many of) to 1.15 (strong multipliers) in eras 1-4 (validated).
+                             add and pct effects x2 at each of progression.milestones (10, 25, 50, 100).
                              maxLevel (omit = unlimited), upkeep ($/s per level), effects
                              OR tiers: [{ name, era?, cost, upkeep, desc, effects }]:
                              level n uses tiers[n-1] only (tiers replace, not stack);
@@ -67,7 +70,8 @@
              CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
              Metrics are listed in METRIC_INFO below.
              Leaving era n also costs launchCost(n) = launchBase * costStep^(n-1) (the money half
-             of every gate; the condition list is the skill half).
+             of every gate; the condition list is the skill half). An era's own launchCost ($)
+             overrides the formula (tuned with tools/balance-bot.js).
 
    revenueModels  id: one of three kinds, or { name, planned: 'task-NN' }.
              per visitor { name, conversion, value, counts? }: revenue/s = served/s x stat[conversion] x stat[value].
@@ -94,7 +98,7 @@
              direct visitors/s each one brings (two-sided marketplaces). Long outages lose them like subscribers.
 
    progression  costStep (era n content costs ~costStep^(n-1) x era 1's: the ~1,000x step),
-             launchBase ($ to leave era 1), daySeconds (one game day: 'a day' and 'a month' metrics
+             launchBase ($ to leave era 1), milestones + milestoneMult (levelled output steps), daySeconds (one game day: 'a day' and 'a month' metrics
              read the last game day), windowBuckets (slices of that rolling day).
 
    events    The event engine (designdoc Module 5): waves you can see coming on the forecast strip.
@@ -169,7 +173,8 @@ const CONTENT = {
   stats: {
     // Traffic (visitors/s) = organic + paid + referral + direct, then x traffic.spike
     'traffic.searchBase': { base: 0.5,  unit: 'visitors/s', desc: 'Search traffic with zero posts' },
-    'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic each post adds' },
+    'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic per post (posts ^ postPower)' },
+    'traffic.postPower':  { base: 0.5,  unit: 'x',          desc: 'Diminishing returns on posts: traffic grows with posts to this power' },
     'traffic.organicMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on search traffic (SEO, SSL)' },
     'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
     'traffic.referralBase':{ base: 0.1, unit: 'visitors/s', desc: 'Visitors from links on other sites' },
@@ -201,7 +206,7 @@ const CONTENT = {
     'capacity.database':  { base: 1000, unit: 'queries/s',  desc: 'Queries the database can answer (flat files to start)' },
     'perVisitor.database':{ base: 4,    unit: 'queries',    desc: 'Database reads each visitor causes' },
     // Era 4: checkout writes. Every order writes to the database; caches don't help, only a bigger primary and leaner writes
-    'capacity.writes':    { base: 30,   unit: 'writes/s',   desc: 'Writes the database primary can commit' },
+    'capacity.writes':    { base: 300,   unit: 'writes/s',   desc: 'Writes the database primary can commit' },
     'perOrder.writes':    { base: 4,    unit: 'writes',     desc: 'Writes each order makes (stock, order, payment, email)' },
     // Servers and load balancing (eras 2 and 4)
     'servers.computeMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on the compute of the shared host and every server (CPU and RAM)' },
@@ -217,15 +222,16 @@ const CONTENT = {
     'income.trickle':     { base: 0.01, unit: '$/s',        desc: 'Old posts and returning readers: always earned' },
     'revenue.mult':       { base: 1,    unit: 'x',          desc: 'Multiplier on every revenue stream (events)' },
     // Revenue models of later eras (they add to ad views, see revenueModels)
-    'sales.conversion':   { base: 0.02, unit: 'share',      desc: 'Era 2: share of served visitors who buy an e-book' },
+    'sales.conversion':   { base: 0.02, unit: 'share',      desc: 'Era 2: share of served visitors who buy an e-book', max: 0.15 },
     'sales.price':        { base: 12,   unit: '$',          desc: 'Era 2: e-book price' },
-    'affiliate.conversion':{ base: 0.04, unit: 'share',     desc: 'Era 3: share of served visitors who buy through an affiliate link' },
-    'affiliate.value':    { base: 25,   unit: '$',          desc: 'Era 3: commission per affiliate purchase' },
-    'orders.conversion':  { base: 0.03, unit: 'share',      desc: 'Era 4: share of served visitors who place an order' },
-    'orders.basket':      { base: 60,   unit: '$',          desc: 'Era 4: average basket size' },
+    'affiliate.conversion':{ base: 0.04, unit: 'share',     desc: 'Era 3: share of served visitors who buy through an affiliate link', max: 0.08 },
+    'affiliate.value':    { base: 5,    unit: '$',          desc: 'Era 3: commission per affiliate purchase' },
+    'orders.conversion':  { base: 0.03, unit: 'share',      desc: 'Era 4: share of served visitors who place an order', max: 0.15 },
+    'orders.basket':      { base: 120,   unit: '$',          desc: 'Era 4: average basket size' },
     'ads.costMult':       { base: 1,    unit: 'x',          desc: 'Multiplier on what paid ads cost (rising cost per click)' },
     // Audience
-    'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
+    'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe', max: 0.02 },
+    'newsletter.churn':   { base: 1 / 1800, unit: '/s',     desc: 'Share of subscribers who unsubscribe each second' },
     'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
     // Health
     'health.decay':       { base: 0.25, unit: '%/s',        desc: 'Site health lost per second' },
@@ -306,7 +312,7 @@ const CONTENT = {
     { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
       cooldown: 25, onTap: [{ op: 'burst', channel: 'referral', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
     { id: 'newsletter', kind: 'tap', era: 1, cat: 'growth', name: 'Send newsletter', desc: 'Subscribers visit for 30s',
-      cooldown: 60, onTap: [{ op: 'burst', channel: 'direct', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
+      cooldown: 60, onTap: [{ op: 'burst', channel: 'direct', duration: 30, perSubscriber: 0.01, needs: { subscribers: 1 },
                               needsMsg: 'No subscribers yet. Get visitors first.' }] },
     { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
       cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
@@ -316,8 +322,10 @@ const CONTENT = {
     // --- Network ---
     { id: 'bandwidth', kind: 'levelled', era: 1, cat: 'network', name: 'Bandwidth plan', desc: '+2 MB/s bandwidth',
       baseCost: 5, growth: 1.15, upkeep: 0.01, effects: [{ stat: 'capacity.bandwidth', op: 'add', value: 2 }] },
+    { id: 'netport', kind: 'levelled', era: 3, cat: 'network', name: 'Faster network port', desc: '+300 MB/s bandwidth',
+      baseCost: 1e5, growth: 1.1, upkeep: 2, effects: [{ stat: 'capacity.bandwidth', op: 'add', value: 300 }] },
     { id: 'gzip', kind: 'levelled', era: 1, cat: 'network', name: 'Gzip and minify', desc: '-12% data per visitor',
-      baseCost: 30, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.12 }] },
+      baseCost: 40, growth: 1.15, maxLevel: 3, upkeep: 0, effects: [{ stat: 'perVisitor.bandwidth', op: 'mult', value: 0.88 }] },
 
     // --- Compute ---
     // The shared hosting plan. Bigger machines (VPS, dedicated, cloud, owned) are hosting models: see CONTENT.hosting
@@ -331,11 +339,15 @@ const CONTENT = {
 
     // --- Data and storage ---
     { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage',
-      baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
+      baseCost: 20, growth: 1.07, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
+    { id: 'storagearray', kind: 'levelled', era: 3, cat: 'data', name: 'Storage array', desc: '+100 GB storage',
+      baseCost: 1e5, growth: 1.1, upkeep: 1, effects: [{ stat: 'capacity.storage', op: 'add', value: 100 }] },
+    { id: 'logrotate', kind: 'oneoff', era: 3, cat: 'data', name: 'Log rotation', desc: 'Old logs are zipped and pruned: -80% log data per visitor',
+      cost: 2e5, upkeep: 1, effects: [{ stat: 'storage.perVisitor', op: 'mult', value: 0.2 }] },
 
     // --- Code and engineering ---
-    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-8% requests per visitor, clears tech debt',
-      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.92 }],
+    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-3% requests per visitor, clears tech debt',
+      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.97 }],
       onBuy: [{ op: 'set', target: 'techDebt', value: 0 }] },
     { id: 'wordpresto', kind: 'oneoff', era: 1, cat: 'code', name: 'WordPresto CMS',
       desc: 'Posts take half the time, but plugins add +25% requests per visitor',
@@ -345,16 +357,16 @@ const CONTENT = {
       ] },
 
     // --- Growth and marketing ---
-    { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+25% search traffic',
-      baseCost: 15, growth: 1.18, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.25 }] },
-    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per ad view',
-      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }] },
+    { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+3% search traffic',
+      baseCost: 15, growth: 1.15, maxLevel: 25, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.03 }] },
+    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+3% $ per ad view',
+      baseCost: 25, growth: 1.15, maxLevel: 25, upkeep: 0, effects: [{ stat: 'revenue.value', op: 'pct', value: 0.03 }] },
     { id: 'signup', kind: 'levelled', era: 1, cat: 'growth', name: 'Newsletter signup form', desc: '+50% signups',
-      baseCost: 20, growth: 1.2, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
-    { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+50% share bursts',
-      baseCost: 30, growth: 1.2, upkeep: 0.005, effects: [{ stat: 'burst.share', op: 'pct', value: 0.5 }] },
-    { id: 'adtarget', kind: 'levelled', era: 1, cat: 'growth', name: 'Ad targeting', desc: '+50% visitors per ad $',
-      baseCost: 30, growth: 1.2, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 0.5 }] },
+      baseCost: 20, growth: 1.15, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
+    { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+3% share bursts',
+      baseCost: 30, growth: 1.15, maxLevel: 25, upkeep: 0.005, effects: [{ stat: 'burst.share', op: 'pct', value: 0.03 }] },
+    { id: 'adtarget', kind: 'levelled', era: 1, cat: 'growth', name: 'Ad targeting', desc: '+10% visitors per ad $',
+      baseCost: 30, growth: 1.15, maxLevel: 25, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 0.1 }] },
 
     // --- Reliability and security ---
     { id: 'ssl', kind: 'levelled', era: 1, cat: 'reliability', name: 'SSL certificate', baseName: 'No SSL',
@@ -367,21 +379,21 @@ const CONTENT = {
     { id: 'domainrenew', kind: 'oneoff', era: 1, cat: 'reliability', name: 'Domain auto-renew', desc: 'The domain never expires',
       cost: 80, upkeep: 0.002, effects: [{ stat: 'domain.autoRenew', op: 'add', value: 1 }] },
     { id: 'autoupdate', kind: 'levelled', era: 1, cat: 'reliability', name: 'Auto-updates', desc: '-20% health decay',
-      baseCost: 40, growth: 1.35, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
+      baseCost: 40, growth: 1.15, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
 
     // --- Team (the idle automation layer, designdoc Module 4): hires do taps or level upgrades for you ---
-    { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 30s (each level)',
-      baseCost: 100, growth: 1.25, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 30 }] },
+    { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 60s (each level)',
+      baseCost: 100, growth: 1.15, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 60 }] },
     { id: 'assistant', kind: 'levelled', era: 2, cat: 'team', name: 'Virtual assistant',
       desc: 'Keeps buyer emails answered and sends a newsletter every 2 min (each level)',
-      baseCost: 4000, growth: 1.3, upkeep: 0.4, effects: [
+      baseCost: 4000, growth: 1.15, upkeep: 0.4, effects: [
         { stat: 'auto.inbox', op: 'add', value: 1 / 50 }, { stat: 'auto.newsletter', op: 'add', value: 1 / 120 }] },
     { id: 'developer', kind: 'levelled', era: 3, cat: 'team', name: 'Developer',
       desc: 'Ships a free level of your cheapest code upgrade every 10 min (each level)',
-      baseCost: 3e5, growth: 1.5, upkeep: 5, effects: [{ stat: 'staff.levels.code', op: 'add', value: 1 / 600 }] },
+      baseCost: 3e5, growth: 1.15, upkeep: 5, effects: [{ stat: 'staff.levels.code', op: 'add', value: 1 / 600 }] },
     { id: 'support', kind: 'levelled', era: 4, cat: 'team', name: 'Support agent',
       desc: 'Keeps support tickets answered; -15% customers lost in long outages (each level)',
-      baseCost: 6e7, growth: 1.3, maxLevel: 5, upkeep: 300, effects: [
+      baseCost: 6e7, growth: 1.15, maxLevel: 5, upkeep: 300, effects: [
         { stat: 'auto.tickets', op: 'add', value: 1 / 50 }, { stat: 'crash.churnRate', op: 'pct', value: -0.15 }] },
 
     /* ---------- Era 2: Side Hustle (e-book sales; costs ~1,000x era 1) ---------- */
@@ -413,18 +425,18 @@ const CONTENT = {
         { stat: 'sales.conversion', op: 'pct', value: 0.6 }, { stat: 'sales.price', op: 'pct', value: -0.08 },
         { stat: 'orders.conversion', op: 'pct', value: 0.25 }, { stat: 'orders.basket', op: 'pct', value: -0.08 }] },
     { id: 'abtest', kind: 'levelled', era: 2, cat: 'growth', name: 'A/B tests', desc: '+10% buyers (every product)',
-      baseCost: 3000, growth: 1.3, maxLevel: 10, upkeep: 0.2, effects: [
+      baseCost: 3000, growth: 1.15, maxLevel: 10, upkeep: 0.2, effects: [
         { stat: 'sales.conversion', op: 'pct', value: 0.1 }, { stat: 'affiliate.conversion', op: 'pct', value: 0.1 },
         { stat: 'orders.conversion', op: 'pct', value: 0.1 }] },
     { id: 'googleads', kind: 'levelled', era: 2, cat: 'growth', name: 'Goggle Ads campaigns', desc: '+200% visitors from paid ads, +100% ad cost',
-      baseCost: 2500, growth: 1.35, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 2 }, { stat: 'ads.costMult', op: 'pct', value: 1 }] },
+      baseCost: 2500, growth: 1.15, maxLevel: 10, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 2 }, { stat: 'ads.costMult', op: 'pct', value: 1 }] },
     { id: 'imageopt', kind: 'levelled', era: 2, cat: 'network', name: 'Image optimisation', desc: '-10% data per visitor',
-      baseCost: 1500, growth: 1.4, maxLevel: 5, upkeep: 0.1, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.1 }] },
+      baseCost: 2000, growth: 1.15, maxLevel: 5, upkeep: 0.1, effects: [{ stat: 'perVisitor.bandwidth', op: 'mult', value: 0.9 }] },
     { id: 'lazyload', kind: 'levelled', era: 2, cat: 'code', name: 'Lazy loading', desc: '-8% data and -4% requests per visitor',
-      baseCost: 4000, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [
-        { stat: 'perVisitor.bandwidth', op: 'pct', value: -0.08 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.04 }] },
-    { id: 'cpuram', kind: 'levelled', era: 2, cat: 'compute', name: 'CPU and RAM upgrade', desc: '+15% compute on every server (vertical scaling)',
-      baseCost: 2000, growth: 1.15, upkeep: 0.3, effects: [{ stat: 'servers.computeMult', op: 'pct', value: 0.15 }] },
+      baseCost: 5000, growth: 1.15, maxLevel: 3, upkeep: 0, effects: [
+        { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.92 }, { stat: 'perVisitor.compute', op: 'mult', value: 0.96 }] },
+    { id: 'cpuram', kind: 'levelled', era: 2, cat: 'compute', name: 'CPU and RAM upgrade', desc: '+5% compute on every server (vertical scaling)',
+      baseCost: 2000, growth: 1.1, upkeep: 0.3, effects: [{ stat: 'servers.computeMult', op: 'pct', value: 0.05 }] },
 
     /* ---------- Era 3: Content Empire (the database appears; costs ~1,000x era 2) ---------- */
     { id: 'guestpost', kind: 'tap', era: 3, cat: 'growth', name: 'Pitch a guest post', desc: 'Backlink burst for 40s',
@@ -434,37 +446,41 @@ const CONTENT = {
       labels: ['Off', 'Short', 'Long', 'Aggressive'],
       show: [{ stat: 'perVisitor.database', label: 'queries' }, { stat: 'affiliate.conversion', label: 'buy' }],
       // Faster, but stale pages (old prices, sold-out stock) lose some buyers (designdoc Module 4 sliders)
-      effects: [{ stat: 'perVisitor.database', op: 'pct', value: -0.2 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.08 },
+      effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.8 }, { stat: 'perVisitor.compute', op: 'mult', value: 0.92 },
                 { stat: 'affiliate.conversion', op: 'pct', value: -0.05 }, { stat: 'orders.conversion', op: 'pct', value: -0.05 }] },
     { id: 'database', kind: 'levelled', era: 3, cat: 'data', name: 'Database', baseName: 'Flat files',
       tiers: [
         { name: 'SQL on the web server', era: 3, cost: 5e4, upkeep: 5, desc: '+3K queries/s',
           effects: [{ stat: 'capacity.database', op: 'add', value: 3000 }] },
-        { name: 'Dedicated database server', era: 3, cost: 2e6, upkeep: 60, desc: '+25K queries/s, +20 writes/s',
-          effects: [{ stat: 'capacity.database', op: 'add', value: 25000 }, { stat: 'capacity.writes', op: 'add', value: 20 }] },
-        { name: 'Managed database (AWZ)', era: 4, cost: 5e7, upkeep: 2000, desc: '+300K queries/s, +150 writes/s',
-          effects: [{ stat: 'capacity.database', op: 'add', value: 300000 }, { stat: 'capacity.writes', op: 'add', value: 150 }] },
+        { name: 'Dedicated database server', era: 3, cost: 2e6, upkeep: 60, desc: '+25K queries/s, +200 writes/s',
+          effects: [{ stat: 'capacity.database', op: 'add', value: 25000 }, { stat: 'capacity.writes', op: 'add', value: 200 }] },
+        { name: 'Managed database (AWZ)', era: 4, cost: 5e7, upkeep: 2000, desc: '+300K queries/s, +2.5K writes/s',
+          effects: [{ stat: 'capacity.database', op: 'add', value: 300000 }, { stat: 'capacity.writes', op: 'add', value: 2500 }] },
       ] },
     { id: 'pagecache', kind: 'levelled', era: 3, cat: 'data', name: 'Page cache', desc: '-15% database queries per visitor',
-      baseCost: 1e5, growth: 1.6, maxLevel: 5, upkeep: 2, effects: [
-        { stat: 'perVisitor.database', op: 'pct', value: -0.15 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.05 }] },
+      baseCost: 1e5, growth: 1.15, maxLevel: 5, upkeep: 2, effects: [
+        { stat: 'perVisitor.database', op: 'mult', value: 0.85 }, { stat: 'perVisitor.compute', op: 'mult', value: 0.95 }] },
+    { id: 'dbmemory', kind: 'levelled', era: 3, cat: 'data', name: 'Database memory', desc: '+1K queries/s (more of the data in RAM)',
+      baseCost: 2e5, growth: 1.12, upkeep: 2, effects: [{ stat: 'capacity.database', op: 'add', value: 1000 }] },
     { id: 'queryopt', kind: 'levelled', era: 3, cat: 'code', name: 'Query optimisation', desc: '-8% database queries per visitor',
-      baseCost: 3e5, growth: 1.3, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.92 }] },
+      baseCost: 3e5, growth: 1.15, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.92 }] },
     { id: 'plugins', kind: 'levelled', era: 3, cat: 'code', name: 'CMS plugins', noStaff: true, // a trade-off: staff leave it to you
       desc: '+15% affiliate buyers, but +10% requests and +10% queries per visitor',
-      baseCost: 2e5, growth: 1.25, upkeep: 1, effects: [
+      baseCost: 2e5, growth: 1.15, upkeep: 1, effects: [
         { stat: 'affiliate.conversion', op: 'pct', value: 0.15 },
         { stat: 'perVisitor.compute', op: 'pct', value: 0.1 }, { stat: 'perVisitor.database', op: 'pct', value: 0.1 }] },
-    { id: 'contentstrategy', kind: 'levelled', era: 3, cat: 'growth', name: 'Content strategy', desc: '+50% traffic per post',
-      baseCost: 4e5, growth: 1.2, upkeep: 2, effects: [
-        { stat: 'traffic.perPost', op: 'pct', value: 0.5 }, { stat: 'traffic.referralPerPost', op: 'pct', value: 0.5 }] },
-    { id: 'affiliatedeals', kind: 'levelled', era: 3, cat: 'growth', name: 'Better affiliate deals', desc: '+20% commission',
-      baseCost: 3e5, growth: 1.2, upkeep: 0, effects: [{ stat: 'affiliate.value', op: 'pct', value: 0.2 }] },
+    { id: 'contentstrategy', kind: 'levelled', era: 3, cat: 'growth', name: 'Content strategy', desc: '+5% traffic per post',
+      baseCost: 4e5, growth: 1.15, maxLevel: 25, upkeep: 2, effects: [
+        { stat: 'traffic.perPost', op: 'pct', value: 0.05 }, { stat: 'traffic.referralPerPost', op: 'pct', value: 0.05 }] },
+    { id: 'nichesite', kind: 'levelled', era: 3, cat: 'growth', name: 'Niche site', desc: '+1 search visitor/s and +0.5% search traffic (another blog in your network)',
+      baseCost: 1e5, growth: 1.07, upkeep: 1, effects: [{ stat: 'traffic.searchBase', op: 'add', value: 1 }, { stat: 'traffic.organicMult', op: 'pct', value: 0.005 }] },
+    { id: 'affiliatedeals', kind: 'levelled', era: 3, cat: 'growth', name: 'Better affiliate deals', desc: '+3% commission',
+      baseCost: 3e5, growth: 1.12, upkeep: 0, effects: [{ stat: 'affiliate.value', op: 'pct', value: 0.03 }] },
     { id: 'mailmonkey', kind: 'oneoff', era: 3, cat: 'growth', name: 'MailMonkey email list',
       desc: '+100% signups, subscribers visit 50% more often', cost: 1.5e5, upkeep: 8, effects: [
         { stat: 'newsletter.signupRate', op: 'pct', value: 1 }, { stat: 'traffic.perSubscriber', op: 'pct', value: 0.5 }] },
     { id: 'metabook', kind: 'levelled', era: 3, cat: 'growth', name: 'MetaBook Ads', desc: 'Cheap clicks: +1,000% ad visitors, +400% ad cost',
-      baseCost: 5e5, growth: 1.3, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 10 }, { stat: 'ads.costMult', op: 'pct', value: 4 }] },
+      baseCost: 5e5, growth: 1.15, maxLevel: 10, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 10 }, { stat: 'ads.costMult', op: 'pct', value: 4 }] },
 
     /* ---------- Era 4: Online Store (horizontal scaling, CDN, checkout writes; costs ~1,000x era 3) ---------- */
     { id: 'tickets', kind: 'tap', era: 4, cat: 'reliability', name: 'Answer support tickets',
@@ -481,31 +497,33 @@ const CONTENT = {
     { id: 'cdn', kind: 'oneoff', era: 4, cat: 'network', name: 'Cloudflair CDN',
       desc: 'Static files from the edge: -60% data and -20% requests per visitor, faster pages',
       cost: 1e8, upkeep: 1000, effects: [
-        { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.4 }, { stat: 'perVisitor.compute', op: 'pct', value: -0.2 },
+        { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.4 }, { stat: 'perVisitor.compute', op: 'mult', value: 0.8 },
         { stat: 'latency.base', op: 'pct', value: -0.3 }] },
     { id: 'cdnregions', kind: 'levelled', era: 4, cat: 'network', name: 'CDN regions', desc: '-8% data per visitor, faster pages',
       requires: [{ upgrade: 'cdn', gte: 1 }],
-      baseCost: 2e8, growth: 1.25, upkeep: 200, effects: [
+      baseCost: 2e8, growth: 1.15, maxLevel: 10, upkeep: 200, effects: [
         { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.92 }, { stat: 'latency.base', op: 'pct', value: -0.03 }] },
     { id: 'reddish', kind: 'levelled', era: 4, cat: 'data', name: 'Reddish in-memory cache', desc: '-20% database reads (not checkout writes)',
-      baseCost: 8e7, growth: 1.15, upkeep: 300, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.8 }] },
-    { id: 'dbprimary', kind: 'levelled', era: 4, cat: 'data', name: 'Bigger database primary', desc: '+25 writes/s (until sharding in era 7)',
-      baseCost: 3e7, growth: 1.12, upkeep: 400, effects: [{ stat: 'capacity.writes', op: 'add', value: 25 }] },
+      baseCost: 8e7, growth: 1.15, maxLevel: 10, upkeep: 300, effects: [{ stat: 'perVisitor.database', op: 'mult', value: 0.8 }] },
+    { id: 'dbprimary', kind: 'levelled', era: 4, cat: 'data', name: 'Bigger database primary', desc: '+400 writes/s (until sharding in era 7)',
+      baseCost: 3e7, growth: 1.12, upkeep: 400, effects: [{ stat: 'capacity.writes', op: 'add', value: 400 }] },
     { id: 'writetuning', kind: 'levelled', era: 4, cat: 'code', name: 'Batch and index writes', desc: '-10% writes per order',
-      baseCost: 1.5e8, growth: 1.35, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perOrder.writes', op: 'mult', value: 0.9 }] },
+      baseCost: 1.5e8, growth: 1.15, maxLevel: 10, upkeep: 0, effects: [{ stat: 'perOrder.writes', op: 'mult', value: 0.9 }] },
     { id: 'hostedcheckout', kind: 'oneoff', era: 4, cat: 'growth', name: 'Stryp hosted checkout',
       desc: 'Payment happens on Stryp\'s page: -25% writes per order, +10% orders, 2.9% fee',
       cost: 2e8, upkeep: 0, effects: [
         { stat: 'perOrder.writes', op: 'pct', value: -0.25 }, { stat: 'orders.conversion', op: 'pct', value: 0.1 },
         { stat: 'orders.basket', op: 'pct', value: -0.029 }] },
-    { id: 'upsells', kind: 'levelled', era: 4, cat: 'growth', name: 'Upsells and bundles', desc: '+10% basket size',
-      baseCost: 1e8, growth: 1.2, upkeep: 0, effects: [{ stat: 'orders.basket', op: 'pct', value: 0.1 }] },
+    { id: 'listings', kind: 'levelled', era: 4, cat: 'growth', name: 'Marketplace listing', desc: '+200 shoppers/s and +1% referral traffic (your products on another marketplace)',
+      baseCost: 3e7, growth: 1.07, upkeep: 50, effects: [{ stat: 'traffic.directBase', op: 'add', value: 200 }, { stat: 'traffic.referralMult', op: 'pct', value: 0.01 }] },
+    { id: 'upsells', kind: 'levelled', era: 4, cat: 'growth', name: 'Upsells and bundles', desc: '+3% basket size',
+      baseCost: 1e8, growth: 1.07, upkeep: 0, effects: [{ stat: 'orders.basket', op: 'pct', value: 0.03 }] },
     { id: 'affiliateprogram', kind: 'levelled', era: 4, cat: 'growth', name: 'Affiliate program',
       desc: '+50% referral traffic, pays out 3% of revenue',
-      baseCost: 1.5e8, growth: 1.4, maxLevel: 5, upkeep: 0, effects: [
+      baseCost: 1.5e8, growth: 1.15, maxLevel: 5, upkeep: 0, effects: [
         { stat: 'traffic.referralMult', op: 'pct', value: 0.5 }, { stat: 'revenue.mult', op: 'pct', value: -0.03 }] },
     { id: 'monitoring', kind: 'levelled', era: 4, cat: 'reliability', name: 'Monitoring and alerts', desc: '+20% warning before waves',
-      baseCost: 6e7, growth: 1.5, maxLevel: 5, upkeep: 100, effects: [{ stat: 'events.warningMult', op: 'pct', value: 0.2 }] },
+      baseCost: 6e7, growth: 1.15, maxLevel: 5, upkeep: 100, effects: [{ stat: 'events.warningMult', op: 'pct', value: 0.2 }] },
 
     /* ---------- Era 5: Marketplace (API and queue throughput; costs ~1,000x era 4) ----------
        Bookings queue background jobs: past the queue's capacity bookings fail (like checkout writes).
@@ -722,7 +740,7 @@ const CONTENT = {
   eras: [
     { id: 1, name: 'Hello World', business: 'Personal static blog on shared hosting', earnsFrom: 'Banner ad views',
       revenueModel: 'adViews', bottleneck: 'bandwidth', targetTime: 0,
-      advanceWhen: [{ metric: 'earned', gte: 500 }],
+      advanceWhen: [{ metric: 'earned', gte: 900 }],
       variants: [
         { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Readers click ads that pay well, but search is crowded',
           effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1, downside: true }] },
@@ -732,13 +750,13 @@ const CONTENT = {
           effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3, downside: true }] },
       ] },
     { id: 2, name: 'Side Hustle', business: 'Static site selling e-books', earnsFrom: 'Product sales',
-      revenueModel: 'sales', bottleneck: 'compute', targetTime: 20 * 60,
+      revenueModel: 'sales', bottleneck: 'compute', targetTime: 20 * 60, launchCost: 1.3e6,
       advanceWhen: [{ metric: 'sales', gte: 100 }] },
     { id: 3, name: 'Content Empire', business: 'CMS blog network', earnsFrom: 'Affiliate links and ads',
-      revenueModel: 'affiliate', bottleneck: 'database', targetTime: 2 * 3600,
+      revenueModel: 'affiliate', bottleneck: 'database', targetTime: 2 * 3600, launchCost: 6e11,
       advanceWhen: [{ metric: 'visitorsPerDay', gte: 10000 }] },
     { id: 4, name: 'Online Store', business: 'Single store selling physical goods', earnsFrom: 'Orders x basket size',
-      revenueModel: 'orders', bottleneck: 'writes', targetTime: 86400,
+      revenueModel: 'orders', bottleneck: 'writes', targetTime: 86400, launchCost: 1e13,
       advanceWhen: [{ metric: 'revenuePerMonth', gte: 10000 }] },
     { id: 5, name: 'Marketplace', business: 'Booking marketplace with a mobile app', earnsFrom: 'Commission per booking',
       revenueModel: 'commission', bottleneck: 'queue', targetTime: 3 * 86400,
@@ -796,9 +814,13 @@ const CONTENT = {
   // Era gates and the cost step between eras (designdoc Module 6 'Cost and output curves')
   progression: {
     costStep: 1000,     // each era's costs start ~1,000x the previous era's (hosting tiers: 60 > 1e4 > 1e7 > 1e10)
-    launchBase: 100,    // $ to launch era 2; era n+1 costs launchBase * costStep^(n-1)
+    launchBase: 100,    // $ to launch era 2; era n+1 costs launchBase * costStep^(n-1), unless the era sets launchCost
+                        // (eras 1-4 do: tuned with tools/balance-bot.js to the targetTimes, ~10,000x per era)
     daySeconds: 60,     // one game day = 1 minute, so 'visitors a day' and '$ a month' are reachable in play
     windowBuckets: 24,  // the rolling day is kept as 24 'hours'
+    // Plain levelled rows: add and pct effects x milestoneMult at each of these levels (designdoc Module 6)
+    milestones: [10, 25, 50, 100],
+    milestoneMult: 2,
   },
 
   // Hosting models (designdoc Module 2): how you pay changes the strategy. No model is best.
@@ -813,7 +835,7 @@ const CONTENT = {
         desc: 'A slice of a busy server', pros: 'Cheapest way to start', cons: 'Tiny ceiling, noisy neighbours' },
       { id: 'vps', name: 'VPS', brand: 'DigitalPuddle', era: 2, billing: 'flat',
         desc: 'Your own virtual server', pros: 'Cheap, predictable, online in a minute', cons: 'You patch it: each one adds health decay',
-        upfront: 0, running: 3, delay: 60, capacity: { compute: 400, bandwidth: 100 }, refund: 0,
+        upfront: 0, running: 3, delay: 60, capacity: { compute: 40, bandwidth: 15 }, refund: 0,
         effects: [{ stat: 'health.decay', op: 'add', value: 0.02 }] },
       { id: 'dedicated', name: 'Rented dedicated server', brand: 'Hetznerd', era: 3, billing: 'flat',
         desc: 'A whole rented machine', pros: 'Lots of power per dollar', cons: 'Setup fee, slow to provision, hardware fails',
@@ -916,14 +938,15 @@ const CONTENT = {
       ],
       responses: [{ id: 'staticMode', name: 'Enable static mode', when: 'both', duration: 'event',
                     desc: '-60% requests, -30% data, -25% $ per visitor',
-                    effects: [{ stat: 'perVisitor.compute', op: 'pct', value: -0.6 },
-                              { stat: 'perVisitor.bandwidth', op: 'pct', value: -0.3 },
+                    effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.4 },
+                              { stat: 'perVisitor.bandwidth', op: 'mult', value: 0.7 },
                               { stat: 'revenue.value', op: 'pct', value: -0.25 }] }] },
     { id: 'diskfull', name: 'Disk full', icon: '💾', era: 1, desc: 'Storage hit 100%: the site is down',
       trigger: { type: 'threshold', metric: 'storageLoad', gte: 1, warnAt: 0.8 },
       warning: 'meter', duration: null,
       effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
-      preparedBy: [{ upgrade: 'disk', hint: 'More room before it fills' }, { upgrade: 'objectstorage', hint: 'Object storage takes the logs off your disk' }],
+      preparedBy: [{ upgrade: 'disk', hint: 'More room before it fills' }, { upgrade: 'logrotate', hint: 'Logs fill it far slower' },
+        { upgrade: 'objectstorage', hint: 'Object storage takes the logs off your disk' }],
       responses: [{ id: 'clearLogs', name: 'Clear logs', desc: 'Delete old logs (they fill up again)', cooldown: 30,
                     endsEvent: true, ops: [{ op: 'set', target: 'logsGB', value: 0 }] }] },
     { id: 'sslexpiry', name: 'SSL certificate expires', icon: '🔓', era: 2,
@@ -1218,7 +1241,10 @@ function validateContent(C) {
   const isRange = v => Array.isArray(v) && v.length === 2 && num(v[0]) && num(v[1]) && v[0] <= v[1];
   const eraOk = e => Number.isInteger(e) && C.eras.some(x => x.id === e);
 
-  for (const [k, s] of Object.entries(C.stats)) if (!num(s.base)) err(`stat ${k}`, 'base must be a number');
+  for (const [k, s] of Object.entries(C.stats)) {
+    if (!num(s.base)) err(`stat ${k}`, 'base must be a number');
+    if (s.max != null && !(num(s.max) && s.max >= s.base)) err(`stat ${k}`, 'max must be a number >= base');
+  }
 
   const mods = (where, list, allowRange) => {
     if (!Array.isArray(list)) return err(where, 'effects must be a list');
@@ -1271,6 +1297,8 @@ function validateContent(C) {
         } else {
           if (!num(u.baseCost) || u.baseCost <= 0) err(w, 'baseCost must be > 0');
           if (!num(u.growth) || u.growth <= 1) err(w, 'growth must be > 1');
+          // Eras 1-4 are tuned to the designdoc range (task-18); eras 5-9 still await their own tuning pass
+          else if (u.era <= 4 && (u.growth < 1.07 || u.growth > 1.15)) err(w, 'growth must be 1.07 to 1.15 in eras 1-4 (designdoc Module 6)');
           if (!num(u.upkeep)) err(w, 'upkeep must be a number');
           if (u.maxLevel != null && !(Number.isInteger(u.maxLevel) && u.maxLevel > 0)) err(w, 'maxLevel must be a positive integer');
           mods(w, u.effects);
@@ -1339,6 +1367,7 @@ function validateContent(C) {
     for (const c of e.advanceWhen || []) if (c.for != null && !(num(c.for) && c.for > 0)) err(w, "condition 'for' must be seconds > 0");
     if (!Array.isArray(e.advanceWhen) || !e.advanceWhen.length) err(w, 'needs advanceWhen conditions');
     conds(w, e.advanceWhen);
+    if (e.launchCost != null && !(num(e.launchCost) && e.launchCost > 0)) err(w, 'launchCost must be > 0');
     for (const v of e.variants || []) {
       if (!v.id || !v.name) err(`${w} variant`, 'needs id and name');
       mods(`${w} variant ${v.id}`, v.effects);
@@ -1362,6 +1391,9 @@ function validateContent(C) {
   if (!(num(pr.launchBase) && pr.launchBase > 0)) err('progression', 'launchBase must be > 0');
   if (!(num(pr.daySeconds) && pr.daySeconds > 0)) err('progression', 'daySeconds must be > 0');
   if (!(Number.isInteger(pr.windowBuckets) && pr.windowBuckets > 1)) err('progression', 'windowBuckets must be an integer > 1');
+  if (!(Array.isArray(pr.milestones) && pr.milestones.every((l, i) => Number.isInteger(l) && l > 0 && (!i || l > pr.milestones[i - 1]))))
+    err('progression', 'milestones must be rising positive integers');
+  if (!(num(pr.milestoneMult) && pr.milestoneMult >= 1)) err('progression', 'milestoneMult must be >= 1');
   // Tiered rows that span eras should step up by about costStep per era (designdoc Module 6)
   for (const u of C.upgrades) if (u.tiers && num(pr.costStep)) {
     const firstOf = {};
