@@ -61,6 +61,7 @@
              revenueModel: a key of revenueModels. Streams layer: in era n the site earns from
              the models of eras 1..n together, so earlier upgrades keep paying.
              variants: [{ id, name, desc, post, effects }] (startup setup screen, task-07)
+               effects may mark the niche's drawback downside: true (the Niche know-how perk shrinks those)
                post: what one piece of content is called in this niche (flavour text)
                The era 1 variant picked at setup is the run's niche; its effects always apply.
              CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
@@ -278,6 +279,10 @@ const CONTENT = {
     'cloud.sold':         { base: 0.5,  unit: 'share',      desc: 'Era 9: share of your spare capacity that rivals rent' },
     'capacity.power':     { base: 150,  unit: 'MW',         desc: 'Power your own data centres can draw' },
     'valuation.multiple': { base: 10,   unit: 'x',          desc: 'Valuation = yearly revenue x this (IPO)' },
+    // Founder Experience perks (task-20): carried from run to run
+    'start.cash':         { base: 0,    unit: '$',          desc: 'Cash in the bank when a run starts (Seed money)' },
+    'cost.team':          { base: 1,    unit: 'x',          desc: 'Multiplier on the price of every hire (Team tab)' },
+    'gate.holdMult':      { base: 1,    unit: 'x',          desc: "Multiplier on how long an era goal must hold ('for' conditions)" },
     // Stocks: a slow, flaky site churns faster
     'stocks.repChurn':    { base: 2,    unit: 'x',          desc: 'Extra churn at 0 reputation (x1 at full reputation)' },
     // Attacks (designdoc Module 5): junk traffic loads every resource and earns nothing
@@ -720,11 +725,11 @@ const CONTENT = {
       advanceWhen: [{ metric: 'earned', gte: 500 }],
       variants: [
         { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Readers click ads that pay well, but search is crowded',
-          effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1, downside: true }] },
         { id: 'food',   name: 'Food blog',   post: 'recipe',   desc: 'Recipes get shared everywhere, ads pay a little less',
-          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.value', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.value', op: 'pct', value: -0.1, downside: true }] },
         { id: 'travel', name: 'Travel blog', post: 'story',    desc: 'Great search traffic, but big photos eat bandwidth',
-          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3 }] },
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3, downside: true }] },
       ] },
     { id: 2, name: 'Side Hustle', business: 'Static site selling e-books', earnsFrom: 'Product sales',
       revenueModel: 'sales', bottleneck: 'compute', targetTime: 20 * 60,
@@ -854,6 +859,44 @@ const CONTENT = {
       'traffic.organicMult': 'search traffic', 'revenue.value': '$ per ad view',
       'burst.share': 'share bursts', 'perVisitor.bandwidth': 'data per visitor', 'newsletter.signupRate': 'signups',
     },
+  },
+
+  // Prestige (designdoc Module 6 'Exit and start again', task-20). Selling the company ends the run and
+  // pays Founder Experience (FX), spent on perks that last for every later run.
+  //   ipo          the era 9 exit, once its gate (valuation) is met: fx, plus perTenX for each full 10x
+  //                the valuation beats the gate by
+  //   acquisition  an earlier, smaller exit offered from era fromEra: fx by the era reached
+  //   perks        { id, name, desc, costs: [fx for level 1, 2...] (maxLevel = length) | cost (every level, no cap),
+  //                  effects (per level, like levelled upgrades) | tiers: [{ desc, effects }] (level n uses tiers[n-1])
+  //                  | variant: { upside, downside } (per level: the niche's effects marked downside: true shrink
+  //                  by downside, the others grow by upside) }
+  //   Tuning (task-20): an IPO (20 FX) buys a Founder playbook level (15) plus a small perk, and makes the
+  //   next run reach each era about twice as fast. Bot, seeds 1-2: playbook=1 reaches era 5 in 30m and era 6
+  //   in 41m against 59m and 76m without (x1.9 to x2); the playbook also halves 'for' holds (era 7's
+  //   7 days of uptime). tools/balance-bot.js --perks checks it.
+  founder: {
+    ipo: { fx: 20, perTenX: 2 },
+    acquisition: { fromEra: 6, fx: { 6: 1, 7: 2, 8: 4, 9: 6 } },
+    perks: [
+      { id: 'playbook', name: 'Founder playbook', cost: 15,
+        desc: 'You know what works: x2 revenue, audience growth and signups, and era goals need holding half as long',
+        effects: [
+          { stat: 'revenue.mult', op: 'mult', value: 2 }, { stat: 'growth.organic', op: 'mult', value: 2 },
+          { stat: 'newsletter.signupRate', op: 'mult', value: 2 }, { stat: 'sellers.signup', op: 'mult', value: 2 },
+          { stat: 'saas.signup', op: 'mult', value: 2 }, { stat: 'merchants.signup', op: 'mult', value: 2 },
+          { stat: 'gate.holdMult', op: 'mult', value: 0.5 }] },
+      { id: 'seed', name: 'Seed money', costs: [2, 4, 6, 8], desc: 'Start each run with cash in the bank',
+        tiers: [
+          { desc: 'Start with $1K',  effects: [{ stat: 'start.cash', op: 'add', value: 1e3 }] },
+          { desc: 'Start with $1M',  effects: [{ stat: 'start.cash', op: 'add', value: 1e6 }] },
+          { desc: 'Start with $1B',  effects: [{ stat: 'start.cash', op: 'add', value: 1e9 }] },
+          { desc: 'Start with $1T',  effects: [{ stat: 'start.cash', op: 'add', value: 1e12 }] },
+        ] },
+      { id: 'network', name: 'Hiring network', costs: [2, 3, 4, 5, 6], desc: 'People want to work for you: -15% on every hire',
+        effects: [{ stat: 'cost.team', op: 'mult', value: 0.85 }] },
+      { id: 'niche', name: 'Niche know-how', costs: [3, 4, 5, 6], desc: "Better variants: your niche's upside +25%, its downside -25%",
+        variant: { upside: 0.25, downside: 0.25 } },
+    ],
   },
 
   // Events (designdoc Module 5): the first three
@@ -1126,6 +1169,8 @@ const FLEET_RESOURCES = RESOURCES.filter(r => CONTENT.resources[r].fleet);
 const STAT_RESOURCES = RESOURCES.filter(r => !['compute', 'bandwidth', 'storage'].includes(r) && !CONTENT.resources[r].caps && !CONTENT.resources[r].fleet);
 // Customers who stay (CONTENT.stocks): sellers, customers, merchants
 const STOCKS = Object.keys(CONTENT.stocks || {});
+// Founder Experience perks (task-20): bought between runs, they last for every later run
+const FOUNDER_PERKS = CONTENT.founder?.perks || [];
 const MONTH_DAYS = 30;                 // a game month is 30 game days (progression.daySeconds each)
 
 /** Upkeep ($/s) of a set of owned levels { upgradeId: level }. Tiers replace, so only the current tier's upkeep counts. */
@@ -1373,9 +1418,33 @@ function validateContent(C) {
   for (const kind of ['plan', 'ondemand', 'serverless'])
     if ((ho.models || []).filter(m => m.billing === kind).length > 1) err('hosting', `at most one '${kind}' model`);
 
+  const fo = C.founder || {};
+  if (!(num(fo.ipo?.fx) && fo.ipo.fx > 0 && num(fo.ipo.perTenX) && fo.ipo.perTenX >= 0)) err('founder', 'ipo needs fx > 0 and perTenX >= 0');
+  if (fo.acquisition) {
+    if (!eraOk(fo.acquisition.fromEra)) err('founder', 'acquisition.fromEra must be an era id');
+    for (const [e, n] of Object.entries(fo.acquisition.fx || {})) if (!eraOk(Number(e)) || !(num(n) && n > 0)) err('founder', `acquisition fx for era ${e} must be > 0`);
+  }
+  const perkIds = new Set();
+  for (const p of fo.perks || []) {
+    const w = `founder perk ${p.id}`;
+    if (!p.id || perkIds.has(p.id) || !p.name) err(w, 'needs a unique id and a name');
+    perkIds.add(p.id);
+    if ((p.costs == null) === (p.cost == null)) err(w, 'needs costs (a list) or cost (every level), not both');
+    if (p.costs != null && !(Array.isArray(p.costs) && p.costs.length && p.costs.every(c => Number.isInteger(c) && c > 0))) err(w, 'costs must be whole FX > 0');
+    if (p.cost != null && !(Number.isInteger(p.cost) && p.cost > 0)) err(w, 'cost must be whole FX > 0');
+    const kinds = ['effects', 'tiers', 'variant'].filter(k => p[k] != null);
+    if (kinds.length !== 1) err(w, 'needs exactly one of effects, tiers, variant');
+    if (p.effects) mods(w, p.effects);
+    if (p.tiers) {
+      if (!Array.isArray(p.costs) || p.tiers.length !== p.costs.length) err(w, 'tiers need one cost each (costs)');
+      for (const t of p.tiers) mods(w, t.effects);
+    }
+    if (p.variant && !(num(p.variant.upside) && p.variant.upside >= 0 && num(p.variant.downside) && p.variant.downside >= 0)) err(w, 'variant needs upside and downside >= 0');
+  }
   const era1Variants = C.eras[0]?.variants || [];
   if (!era1Variants.length) err('era 1', 'needs variants (the niches on the setup screen)');
   for (const v of era1Variants) if (!v.post) err(`era 1 variant ${v.id}`, 'needs post (flavour text)');
+  for (const v of era1Variants) for (const m of v.effects || []) if (m.downside != null && m.downside !== true) err(`era 1 variant ${v.id}`, 'downside must be true or left out');
   const su = C.setup || {};
   if (!Array.isArray(su.names) || !su.names.length) err('setup', 'names must be a non-empty list');
   if (!/^\.[a-z]{2,}$/.test(su.domainSuffix || '')) err('setup', "domainSuffix must look like '.com'");

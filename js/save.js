@@ -91,8 +91,28 @@ const Save = {
     s.mods = s.mods.filter(m => statsOk(m.effects) && !String(m.source).startsWith('event:')
       && (m.remaining == null ? s.events.some(x => x.id === m.event) : typeof m.remaining === 'number'));
     s.startup = Startup.clean(s.startup);
+    // Saves from before task-20 have no runStarted: a run already set up has had its start
+    s.runStarted = typeof saved.runStarted === 'boolean' ? saved.runStarted : !!s.startup;
+    s.founder = this.hydrateFounder(saved.founder);
     Sim.dirty();
     return s;
+  },
+
+  /** Founder Experience (task-20), checked field by field: what survives selling the company. */
+  hydrateFounder(saved) {
+    const f = newFounder();
+    if (!saved || typeof saved !== 'object') return f;
+    const whole = v => Number.isInteger(v) && v >= 0;
+    const secs = v => typeof v === 'number' && isFinite(v) && v >= 0;
+    if (whole(saved.fx)) f.fx = saved.fx;
+    if (whole(saved.earned)) f.earned = Math.max(saved.earned, f.fx);
+    if (whole(saved.runs)) f.runs = saved.runs;
+    for (const p of FOUNDER_PERKS) { const n = saved.perks?.[p.id]; if (whole(n) && n > 0) f.perks[p.id] = Math.min(n, Sim.perkMax(p)); }
+    const l = saved.last;
+    if (l && typeof l === 'object' && ['ipo', 'acquisition'].includes(l.kind) && whole(l.fx) && Sim.era(l.era) && secs(l.time))
+      f.last = { kind: l.kind, fx: l.fx, era: l.era, time: l.time, name: String(l.name || '').slice(0, CONTENT.setup.nameMax) };
+    if (secs(saved.bestIpo)) f.bestIpo = saved.bestIpo;
+    return f;
   },
 
   /** A saved fleet, checked field by field; anything missing or broken gets the fresh default. */

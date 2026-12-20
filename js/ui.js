@@ -170,8 +170,15 @@ const UI = {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
                       'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty', 'outage',
-                      'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch']) this.el[id] = $(id);
+                      'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch', 'era-exit', 'founder-btn']) this.el[id] = $(id);
     this.el['era-launch'].addEventListener('click', () => Sim.advanceEra());
+    // Prestige (task-20): sell at an acquisition offer (era 6+) or the era 9 IPO
+    this.el['era-exit'].addEventListener('click', () => {
+      const offer = Sim.exitOffer(), b = this.el['era-exit'];
+      if (!offer || !confirmTap(b, offer.kind === 'ipo' ? 'Tap again to go public' : 'Tap again to sell the company')) return;
+      FounderUI.sell();
+    });
+    this.el['founder-btn'].addEventListener('click', () => FounderUI.show());
     this.el.chipEls = {};
     for (const r of RESOURCES) {
       const c = document.createElement('span');
@@ -369,7 +376,7 @@ const UI = {
   },
 
   /** Build the gate rows for the current era (once per era; render() only updates them). */
-  buildEraRows(g) {
+  buildEraRows(g, rows = g ? g.rows : Sim.goalRows()) {
     const box = this.el['era-rows'];
     box.textContent = '';
     this.el.gateRows = [];
@@ -383,24 +390,33 @@ const UI = {
       this.el.gateRows.push(r);
       return r;
     };
-    for (const { c } of g ? g.rows : []) {
+    for (const { c, holdFor } of rows) {
       const info = c.metric ? METRIC_INFO[c.metric] : { label: c.stat, fmt: 'count', measured: true };
-      add().label.textContent = info.label[0].toUpperCase() + info.label.slice(1) + (c.for ? ` for ${fmtDuration(c.for)}` : '')
+      add().label.textContent = info.label[0].toUpperCase() + info.label.slice(1) + (c.for ? ` for ${fmtDuration(holdFor)}` : '')
         + (info.measured ? '' : ' (coming soon)');
     }
     if (g) add().label.textContent = `Launch cost`;
     this.el.eraShown = state.era;
+    this.el.eraHold = Sim.stat('gate.holdMult');
   },
 
   renderEra() {
-    const era = Sim.era(state.era), g = Sim.gate();
-    if (this.el.eraShown !== state.era) this.buildEraRows(g);
+    const era = Sim.era(state.era), g = Sim.gate(), rows = g ? g.rows : Sim.goalRows();
+    if (this.el.eraShown !== state.era || this.el.eraHold !== Sim.stat('gate.holdMult')) this.buildEraRows(g, rows);
     this.el['era-title'].textContent = `Era ${era.id}/${CONTENT.eras.length} · ${era.name}`;
     this.el['era-earns'].textContent = Sim.streams().map(m => m.name).join(' + ');
-    this.el.era.classList.toggle('ready', !!g?.canLaunch);
+    const offer = Sim.exitOffer();
+    this.el.era.classList.toggle('ready', !!g?.canLaunch || offer?.kind === 'ipo');
     this.el['era-launch'].hidden = !g;
-    if (!g) { this.el['era-next'].textContent = `${era.business}. The final era.`; return; }
-    this.el['era-next'].textContent = `Next: ${g.next.name}, ${lowerFirst(g.next.business)}`;
+    const x = this.el['era-exit'];
+    x.hidden = !offer;
+    if (offer && !x.dataset.armed) {
+      x.textContent = offer.kind === 'ipo' ? `🔔 Go public (IPO) · +${offer.fx} FX` : `Accept an acquisition offer · +${offer.fx} FX`;
+      x.classList.toggle('ipo', offer.kind === 'ipo');
+    }
+    this.el['founder-btn'].hidden = !(state.founder.runs > 0 || state.founder.earned > 0);
+    this.el['era-next'].textContent = g ? `Next: ${g.next.name}, ${lowerFirst(g.next.business)}`
+      : `${era.business}. The final era: reach the goal to go public (IPO), sell, and start again with Founder Experience.`;
     const fmt = (c, v) => {
       const f = c.metric ? METRIC_INFO[c.metric].fmt : 'count';
       return f === 'money' ? fmtMoney(v) : f === 'pct' ? (v * 100).toFixed(1).replace(/\.0$/, '') + '%' : fmtNum(Math.floor(v));
@@ -411,12 +427,13 @@ const UI = {
       r.bar.style.background = met ? 'var(--good)' : 'var(--info)';
       r.row.classList.toggle('met', met);
     };
-    g.rows.forEach((row, i) => {
+    rows.forEach((row, i) => {
       let text = `${fmt(row.c, row.value)} / ${fmt(row.c, row.target)}`;
       let ratio = row.target > 0 ? row.value / row.target : 1;
-      if (row.c.for) { text += ` · held ${fmtDuration(row.held)}`; ratio = Math.min(ratio, row.held / row.c.for); }
+      if (row.c.for) { text += ` · held ${fmtDuration(Math.min(row.held, row.holdFor))}`; ratio = Math.min(ratio, row.held / row.holdFor); }
       show(this.el.gateRows[i], ratio, row.met, (row.met ? '✓ ' : '') + text);
     });
+    if (!g) return;
     show(this.el.gateRows[g.rows.length], state.money / g.cost, g.affordable,
       (g.affordable ? '✓ ' : '') + `${fmtMoney(state.money)} / ${fmtMoney(g.cost)}`);
     const b = this.el['era-launch'];

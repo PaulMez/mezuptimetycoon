@@ -35,6 +35,8 @@ const DebugUI = {
       b.dataset.era = e.id;
       return b;
     });
+    button('debug-founder', '+20 FX', () => { state.founder.fx += 20; state.founder.earned += 20; Save.save(); this.refresh(); });
+    button('debug-founder', 'Perks', () => { dlg.close(); FounderUI.show(); });
     button('debug-hosting', 'Hardware failure', () => { if (!Sim.hardwareFailure()) Sim.say('No dedicated or owned server online to fail'); this.refresh(); });
     button('debug-hosting', 'Finish orders', () => { Sim.finishFleet(); Sim.tick(); this.refresh(); });
     if (!CONTENT.events.length) $('debug-events').innerHTML = '<p class="hint">No events defined yet.</p>';

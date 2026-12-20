@@ -17,6 +17,7 @@ js/map.js         TrafficMap: the live traffic map canvas (dots, bottleneck puls
 js/loop.js        fixed-step loop on requestAnimationFrame
 js/confirm.js     two-tap confirm (sandboxed hosts block confirm())
 js/startup.js     Startup, SetupUI, SaveUI
+js/founder.js     FounderUI: prestige, the Founder Experience perk shop (task-20)
 js/away.js        AwayUI: the 'while you were away' summary
 js/debug.js       hidden debug panel
 js/main.js        boot()

@@ -16,6 +16,17 @@ const Sim = {
   /** The run's niche: an era 1 variant (the first one as a fallback before setup). */
   niche() { const vs = CONTENT.eras[0].variants; return vs.find(v => v.id === state.startup?.niche) || vs[0]; },
 
+  /** The niche's effects after the Niche know-how perk: upsides grow, downsides (downside: true) shrink. */
+  nicheEffects(v = this.niche()) {
+    let up = 0, down = 0;
+    for (const p of FOUNDER_PERKS) if (p.variant) { const n = this.perkLevel(p.id); up += p.variant.upside * n; down += p.variant.downside * n; }
+    if (!up && !down) return v.effects || [];
+    return (v.effects || []).map(m => {
+      const f = m.downside ? Math.max(0, 1 - down) : 1 + up;
+      return { ...m, value: m.op === 'mult' ? 1 + (m.value - 1) * f : m.value * f };
+    });
+  },
+
   /** A tap's on-screen name: the post-writing tap uses the niche's word ("Write a recipe"). */
   tapName(a) { return a.onTap?.some(op => op.op === 'gain' && op.target === 'posts') ? `Write a ${this.niche().post}` : a.name; },
 
@@ -48,7 +59,14 @@ const Sim = {
     for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
     for (const ev of state.events) if (ev.phase === 'active') for (const m of ev.effects) apply(m, 1);
     for (const h of FLEET) { const n = state.fleet.units[h.id]; if (n && h.effects) for (const m of h.effects) apply(m, n, true); }
-    if (state.startup) for (const m of this.niche().effects || []) apply(m, 1);
+    if (state.startup) for (const m of this.nicheEffects()) apply(m, 1);
+    // Founder Experience perks (task-20): bought with FX, they last across runs
+    for (const p of FOUNDER_PERKS) {
+      const n = this.perkLevel(p.id);
+      if (!n) continue;
+      if (p.tiers) for (const m of p.tiers[Math.min(n, p.tiers.length) - 1].effects) apply(m, 1);
+      else for (const m of p.effects || []) apply(m, n);
+    }
     // Tech debt: every post since the last refactor adds requests per visitor
     if (state.techDebt > 0) apply({ stat: 'perVisitor.compute', op: 'pct', value: state.techDebt }, 1);
 
@@ -109,16 +127,23 @@ const Sim = {
     const p = CONTENT.progression;
     return p.launchBase * Math.pow(p.costStep, id - 1);
   },
+  /** How long a 'for' condition must hold (the Founder playbook shortens it). */
+  holdFor(c) { return c.for * this.stat('gate.holdMult'); },
   nextEra() { return this.era(state.era + 1) || null; },
+  /** The current era's goals, one row per condition (in the last era: the IPO's). */
+  goalRows() {
+    return this.era(state.era).advanceWhen.map((c, i) => {
+      const value = this.conditionValue(c);
+      const held = c.for ? (state.holds[i] || 0) : null;
+      const holdFor = c.for ? this.holdFor(c) : null;
+      return { c, value, target: c.gte, held, holdFor, met: value >= c.gte && (!c.for || held >= holdFor) };
+    });
+  },
   /** The current era's gate: one row per condition, plus whether it can be launched now. */
   gate() {
     const next = this.nextEra();
     if (!next) return null;
-    const rows = this.era(state.era).advanceWhen.map((c, i) => {
-      const value = this.conditionValue(c);
-      const held = c.for ? (state.holds[i] || 0) : null;
-      return { c, value, target: c.gte, held, met: value >= c.gte && (!c.for || held >= c.for) };
-    });
+    const rows = this.goalRows();
     const cost = this.launchCost();
     const ready = rows.every(r => r.met);
     return { next, rows, cost, ready, affordable: state.money >= cost, canLaunch: ready && state.money >= cost };
@@ -153,6 +178,72 @@ const Sim = {
     return Math.max(0, fixedCap - demand) * Math.min(1, this.stat(m.conversion)) * this.stat(m.value) * ownRevenue / demand;
   },
 
+  /* --- prestige (designdoc Module 6 'Exit and start again', task-20) ---
+     Sell the company at the era 9 IPO, or earlier at an acquisition offer from era 6: the run ends and
+     pays Founder Experience (FX), spent on perks that last for every later run. */
+  perk(id) { return FOUNDER_PERKS.find(p => p.id === id); },
+  perkLevel(id) { return state.founder.perks[id] || 0; },
+  perkMax(p) { return p.costs ? p.costs.length : Infinity; },
+  /** FX for the next level of perk p (Infinity when maxed). */
+  perkCost(p) { const n = this.perkLevel(p.id); return p.costs ? (p.costs[n] ?? Infinity) : p.cost; },
+  buyPerk(id) {
+    const p = this.perk(id);
+    if (!p) return false;
+    const cost = this.perkCost(p);
+    if (!(cost <= state.founder.fx)) return false;
+    state.founder.fx -= cost;
+    state.founder.perks[id] = this.perkLevel(id) + 1;
+    this.dirty();
+    return true;
+  },
+  /** What selling now would bring: { kind: 'ipo'|'acquisition', fx, ready } or null before any offer.
+      The IPO is ready once the era 9 gate holds; before that an acquisition is the offer (if past fromEra). */
+  exitOffer() {
+    const fo = CONTENT.founder, last = CONTENT.eras[CONTENT.eras.length - 1];
+    if (state.era === last.id) {
+      const conds = last.advanceWhen;
+      if (this.goalRows().every(r => r.met)) {
+        // Each full 10x the valuation beats the gate by pays extra
+        const v = conds.find(c => c.metric === 'valuation');
+        const over = v ? Math.max(0, Math.floor(Math.log10(this.metric('valuation') / v.gte) + 1e-9)) : 0;
+        return { kind: 'ipo', fx: fo.ipo.fx + fo.ipo.perTenX * over, ready: true };
+      }
+    }
+    const a = fo.acquisition;
+    if (!a || state.era < a.fromEra) return null;
+    let fx = 0;
+    for (const [e, n] of Object.entries(a.fx)) if (Number(e) <= state.era) fx = Math.max(fx, n);
+    return fx > 0 ? { kind: 'acquisition', fx, ready: true } : null;
+  },
+  /** Sell the company: bank the FX, record the run and start over with a fresh state (no startup yet: the
+      setup screen asks for a new name and niche). Returns the exit, or null if there is no offer. */
+  sellCompany() {
+    const offer = this.exitOffer();
+    if (!offer) return null;
+    const f = state.founder;
+    const run = { kind: offer.kind, fx: offer.fx, era: state.era, time: state.simTime, name: state.startup?.name || '' };
+    const founder = {
+      fx: f.fx + offer.fx, earned: f.earned + offer.fx, runs: f.runs + 1, perks: { ...f.perks },
+      last: run, bestIpo: offer.kind === 'ipo' && (f.bestIpo == null || run.time < f.bestIpo) ? run.time : f.bestIpo,
+    };
+    state = newState();
+    state.founder = founder;
+    this.dirty();
+    this.last = {};
+    this.messages = [];
+    return run;
+  },
+  /** Start a run with its startup (setup screen, or a bot). The first time, Seed money pays out. */
+  startRun(startup) {
+    state.startup = startup;
+    this.dirty();
+    if (!state.runStarted) {
+      state.runStarted = true;
+      const cash = this.stat('start.cash');
+      if (cash > 0) { state.money += cash; this.say(`Seed money: ${fmtMoney(cash)} in the bank`); }
+    }
+  },
+
   /** Fire an event now (debug panel). The event engine is js/events.js. */
   triggerEvent(id) { return Events.trigger(id); },
 
@@ -176,9 +267,11 @@ const Sim = {
   },
   upgradeCost(id) {
     const d = this.def(id), n = this.lvl(id);
-    if (d.kind === 'oneoff') return d.cost;
-    if (d.tiers) return d.tiers[n] ? d.tiers[n].cost : Infinity;
-    return d.baseCost * Math.pow(d.growth, n);
+    // A stat 'cost.<cat>' scales a whole tab's prices (the Hiring network perk: cost.team)
+    const k = 'cost.' + d.cat, f = CONTENT.stats[k] ? this.stat(k) : 1;
+    if (d.kind === 'oneoff') return d.cost * f;
+    if (d.tiers) return d.tiers[n] ? d.tiers[n].cost * f : Infinity;
+    return d.baseCost * Math.pow(d.growth, n) * f;
   },
   maxed(id) { const d = this.def(id); return this.lvl(id) >= this.maxLevel(d); },
   /** Shown in the current era (not from a later era, not waiting on a later task). */

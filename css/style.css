@@ -243,3 +243,18 @@ dialog .row { display: flex; gap: 8px; }
 .away-crash p { margin: 4px 0; }
 .away-cause { font-weight: 700; color: var(--bad); }
 .away-fix { font-weight: 700; }
+
+/* --- prestige: acquisition / IPO button and the Founder Experience dialog (task-20) --- */
+.era-exit { margin: 0; border-color: var(--warn); color: var(--warn); background: none; }
+.era-exit.ipo { border-color: var(--good); background: var(--good); color: var(--bg); }
+#founder-dialog { max-height: 90vh; overflow-y: auto; }
+.founder-fx { margin: 8px 0; font-weight: 700; color: var(--info); }
+#founder-perks { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.perk { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--panel-2); border-radius: 10px; }
+.perk-info { flex: 1; min-width: 0; }
+.perk-name { font-weight: 600; }
+.perk-desc { font-size: 12px; color: var(--muted); }
+.perk-now { font-size: 12px; color: var(--good); }
+.perk-buy { min-width: 72px; min-height: 40px; padding: 0 10px; border: 1px solid var(--info); border-radius: 10px; background: none; color: var(--info); font-weight: 600; }
+#founder-go { border-color: var(--info); background: var(--info); color: var(--bg); }
+.perk-buy:disabled { opacity: .5; }
