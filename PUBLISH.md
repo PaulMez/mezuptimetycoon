@@ -13,6 +13,7 @@ js/events.js      Events: event engine (forecast, triggers, responses), no DOM
 js/save.js        Save: localStorage, export/import, offline catch-up (to the first crash), claude.hot
 js/format.js      number/money/duration formatting
 js/ui.js          UI: renders state, forwards input to Sim
+js/map.js         TrafficMap: the live traffic map canvas (dots, bottleneck pulse, tap to open upgrades)
 js/loop.js        fixed-step loop on requestAnimationFrame
 js/confirm.js     two-tap confirm (sandboxed hosts block confirm())
 js/startup.js     Startup, SetupUI, SaveUI

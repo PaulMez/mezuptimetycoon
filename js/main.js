@@ -10,6 +10,7 @@ function boot(data) {
   Save.hotSave = data?.save;
   Save.init();
   UI.init();
+  TrafficMap.init();
   SaveUI.init();
   DebugUI.init();
   SetupUI.init();
