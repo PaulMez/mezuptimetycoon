@@ -119,6 +119,7 @@
   #debug-dialog .wide.on { border-color: var(--info); color: var(--info); }
   #debug-dialog .danger { border-color: var(--bad); color: var(--bad); }
   #debug-dialog { max-height: 90vh; overflow-y: auto; }
+  #debug-info { white-space: pre-line; }
   #version { min-height: 32px; min-width: var(--tap); padding: 0 12px; border: none; background: none; color: var(--muted); font: 11px ui-monospace, monospace; }
 </style>
 </head>
@@ -186,7 +187,7 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
@@ -217,8 +218,10 @@ const MAX_TICKS_PER_FRAME = 250;
                planned: 'task-NN' -> defined, but hidden until that task builds its mechanic
              kind 'tap'      instant, free, manual. cooldown (s), onTap: [ops]
                              { op:'gain', target:'posts'|'health', value, max? }
-                             { op:'burst', duration, min?, perOrganic?, perSubscriber?,
+                             { op:'burst', channel, duration, min?, perOrganic?, perSubscriber?,
                                scaleStat?, needs?: { subscribers }, needsMsg? }
+                             channel: 'organic'|'referral'|'direct'|'paid', the traffic source
+                             the burst counts as (reputation multiplies organic and referral)
                              A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
                              automatically (taps per second).
              kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
@@ -229,7 +232,9 @@ const MAX_TICKS_PER_FRAME = 250;
              kind 'oneoff'   bought once. cost, upkeep ($/s), effects
              kind 'slider'   ongoing setting min..max by step; tapping cycles it.
                              costPerSec and effects scale with the setting.
-             upkeep is charged by the throughput sim (task-06).
+             upkeep ($/s) is charged every tick, but never more than the revenue that
+             tick: net income never drops below the trickle (designdoc Module 2).
+             validateContent() checks income.trickle beats the starting setup's upkeep.
 
    eras      id, name, business, earnsFrom, revenueModel, bottleneck,
              targetTime (s from run start), advanceWhen: [conditions] (all must hold),
@@ -249,23 +254,41 @@ const MAX_TICKS_PER_FRAME = 250;
    ============================================================ */
 const CONTENT = {
   stats: {
-    // Traffic (visitors/s)
+    // Traffic (visitors/s) = organic + paid + referral + direct, then x traffic.spike
     'traffic.searchBase': { base: 0.5,  unit: 'visitors/s', desc: 'Search traffic with zero posts' },
     'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic each post adds' },
     'traffic.organicMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on search traffic (SEO, SSL)' },
     'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
+    'traffic.referralBase':{ base: 0.1, unit: 'visitors/s', desc: 'Visitors from links on other sites' },
+    'traffic.referralPerPost':{ base: 0.02, unit: 'visitors/s', desc: 'Backlink traffic each post earns' },
+    'traffic.directBase': { base: 0.1,  unit: 'visitors/s', desc: 'Visitors who type the address' },
+    'traffic.perSubscriber':{ base: 0.01, unit: 'visitors/s', desc: 'Returning visits each subscriber makes' },
     'traffic.spike':      { base: 1,    unit: 'x',          desc: 'Multiplier on all traffic (events)' },
-    // Capacity and per-visitor cost per resource. Served visitors/s = capacity / per-visitor cost.
+    // Reputation 0..1: drifts toward the share of visitors served well, and multiplies organic and referral
+    'reputation.start':   { base: 0.5,  unit: 'share',      desc: 'Reputation of a new site' },
+    'reputation.minMult': { base: 0.5,  unit: 'x',          desc: 'Organic/referral multiplier at 0 reputation' },
+    'reputation.maxMult': { base: 1.5,  unit: 'x',          desc: 'Organic/referral multiplier at full reputation' },
+    'reputation.gainRate':{ base: 1 / 600, unit: '/s',      desc: 'How fast reputation climbs (share of the gap per s)' },
+    'reputation.lossRate':{ base: 1 / 120, unit: '/s',      desc: 'How fast reputation falls (share of the gap per s)' },
+    // Latency: fast below slowAt load; from slowAt to 100% latency climbs and visitors bounce
+    'latency.base':       { base: 80,   unit: 'ms',         desc: 'Page load time when the site is fast' },
+    'latency.slowMult':   { base: 10,   unit: 'x',          desc: 'Latency multiplier at 100% load' },
+    'latency.slowAt':     { base: 0.7,  unit: 'share',      desc: 'Load where latency starts climbing' },
+    'latency.maxBounce':  { base: 0.3,  unit: 'share',      desc: 'Share of visitors who bounce at 100% load' },
+    // Capacity and per-visitor cost per resource. Load = visitors/s x per-visitor cost / capacity.
     'capacity.bandwidth': { base: 3,    unit: 'MB/s',       desc: 'Data the hosting plan can push' },
     'perVisitor.bandwidth':{ base: 1,   unit: 'MB',         desc: 'Data each visitor downloads' },
     'capacity.compute':   { base: 20,   unit: 'req/s',      desc: 'Requests the server can handle' },
     'perVisitor.compute': { base: 2,    unit: 'req',        desc: 'Requests each visitor makes' },
-    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space (fills over time, task-06)' },
+    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space; load = posts + logs / capacity' },
     'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
     'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
     'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
     // Money
-    'revenue.perVisitor': { base: 0.10, unit: '$',          desc: 'Banner ad money per served visitor' },
+    // revenue/s = served/s x conversion x value (designdoc Module 2)
+    'revenue.conversion': { base: 0.5,  unit: 'share',      desc: 'Share of served visitors who convert (era 1: see an ad)' },
+    'revenue.value':      { base: 0.2,  unit: '$',          desc: 'Money per conversion (era 1: per ad view)' },
+    'income.trickle':     { base: 0.01, unit: '$/s',        desc: 'Old posts and returning readers: always earned' },
     // Audience
     'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
     'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
@@ -284,9 +307,9 @@ const CONTENT = {
     { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a post', desc: '+permanent search traffic',
       cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
     { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
-      cooldown: 25, onTap: [{ op: 'burst', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
+      cooldown: 25, onTap: [{ op: 'burst', channel: 'referral', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
     { id: 'newsletter', kind: 'tap', era: 1, cat: 'growth', name: 'Send newsletter', desc: 'Subscribers visit for 30s',
-      cooldown: 60, onTap: [{ op: 'burst', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
+      cooldown: 60, onTap: [{ op: 'burst', channel: 'direct', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
                               needsMsg: 'No subscribers yet. Get visitors first.' }] },
     { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
       cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
@@ -315,7 +338,7 @@ const CONTENT = {
       ] },
 
     // --- Data and storage ---
-    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage', planned: 'task-06',
+    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage',
       baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
 
     // --- Code and engineering ---
@@ -331,8 +354,8 @@ const CONTENT = {
     // --- Growth and marketing ---
     { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+25% search traffic',
       baseCost: 15, growth: 1.18, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.25 }] },
-    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per visitor',
-      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }] },
+    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per ad view',
+      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }] },
     { id: 'signup', kind: 'levelled', era: 1, cat: 'growth', name: 'Newsletter signup form', desc: '+50% signups',
       baseCost: 20, growth: 1.2, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
     { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+50% share bursts',
@@ -363,9 +386,9 @@ const CONTENT = {
       advanceWhen: [{ metric: 'earned', gte: 500 }],
       variants: [
         { id: 'tech',   name: 'Tech blog',   desc: 'Readers click ads that pay well, but search is crowded',
-          effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
         { id: 'food',   name: 'Food blog',   desc: 'Recipes get shared everywhere, ads pay a little less',
-          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.perVisitor', op: 'pct', value: -0.1 }] },
+          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.value', op: 'pct', value: -0.1 }] },
         { id: 'travel', name: 'Travel blog', desc: 'Great search traffic, but big photos eat bandwidth',
           effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3 }] },
       ] },
@@ -413,7 +436,7 @@ const CONTENT = {
     { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
       trigger: { type: 'countdown', every: 6 * 3600 },
       warning: 600, duration: null,
-      effects: [{ stat: 'revenue.perVisitor', op: 'mult', value: 0.5 }],
+      effects: [{ stat: 'revenue.value', op: 'mult', value: 0.5 }],
       preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
       responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
   ],
@@ -422,6 +445,26 @@ const CONTENT = {
 // Metrics a condition (era gate, event trigger) may name. Ones the sim cannot measure yet read as 0.
 const METRICS = ['earned', 'sales', 'visitorsPerDay', 'revenuePerMonth', 'activeSellers', 'mrr',
                  'uptime', 'merchants', 'valuation', 'storageLoad'];
+// Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
+const CHANNELS = ['organic', 'paid', 'referral', 'direct'];
+const REPUTATION_CHANNELS = ['organic', 'referral'];
+// Resources the throughput sim checks every tick: load = demand / capacity
+const RESOURCES = ['compute', 'bandwidth', 'storage'];
+
+/** Upkeep ($/s) of a set of owned levels { upgradeId: level }. Tiers replace, so only the current tier's upkeep counts. */
+function upkeepOf(levels, C = CONTENT) {
+  let sum = 0;
+  for (const u of C.upgrades) {
+    const n = levels[u.id] || 0;
+    if (!n) continue;
+    if (u.kind === 'oneoff') sum += u.upkeep;
+    else if (u.kind === 'levelled') sum += u.tiers ? u.tiers[Math.min(n, u.tiers.length) - 1].upkeep : u.upkeep * n;
+  }
+  return sum;
+}
+// Levels a new game starts with (none): the trickle must beat this setup's upkeep
+const STARTING_LEVELS = {};
+
 // How long a debug-triggered event lasts when it has no fixed duration (until the event engine adds responses)
 const EVENT_FALLBACK_DURATION = 30;
 
@@ -465,6 +508,7 @@ function validateContent(C) {
           if (op.op === 'gain') { if (!['posts', 'health'].includes(op.target) || !num(op.value)) err(w, 'bad gain op'); }
           else if (op.op === 'burst') {
             if (!num(op.duration)) err(w, 'burst needs a duration');
+            if (!CHANNELS.includes(op.channel)) err(w, `burst channel must be one of ${CHANNELS.join(', ')}`);
             if (op.scaleStat && !C.stats[op.scaleStat]) err(w, `unknown scaleStat '${op.scaleStat}'`);
           } else err(w, `unknown tap op '${op.op}'`);
         }
@@ -505,6 +549,13 @@ function validateContent(C) {
     conds(w, e.advanceWhen);
     for (const v of e.variants || []) mods(`${w} variant ${v.id}`, v.effects);
   });
+
+  if (C.stats['income.trickle'] && !(C.stats['income.trickle'].base > upkeepOf(STARTING_LEVELS, C)))
+    err('stat income.trickle', 'trickle income must exceed the upkeep of the starting setup');
+  for (const k of ['income.trickle', 'revenue.conversion', 'revenue.value', 'latency.slowAt'])
+    if (!C.stats[k]) err(`stat ${k}`, 'required by the throughput sim');
+  if (C.stats['latency.slowAt'] && !(C.stats['latency.slowAt'].base > 0 && C.stats['latency.slowAt'].base < 1))
+    err('stat latency.slowAt', 'must be between 0 and 1');
 
   const evIds = new Set();
   for (const e of C.events) {
@@ -550,7 +601,9 @@ function newState() {
     posts: 0,
     subscribers: 0,
     health: 100,
-    boosts: [],   // { source, visitors, remaining }
+    reputation: CONTENT.stats['reputation.start'].base,  // 0..1
+    logsGB: 0,    // storage used by logs (posts add theirs on top)
+    boosts: [],   // { source, channel, visitors, remaining }
     mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
     cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
     autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
@@ -581,7 +634,7 @@ const Sim = {
   event(id) { return CONTENT.events.find(e => e.id === id); },
 
   /* --- stats: base + modifiers from upgrades, sliders and active events --- */
-  dirty() { this._stats = null; },
+  dirty() { this._stats = null; this._upkeep = null; },
 
   buildStats() {
     const acc = {};
@@ -626,6 +679,7 @@ const Sim = {
   /* --- conditions (era gates, event prevention) --- */
   metric(name) {
     if (name === 'earned') return state.totalEarned;
+    if (name === 'storageLoad') return this.storageUsed() / this.stat('capacity.storage');
     return 0; // not measured yet: later tasks add sales, MRR, uptime...
   },
   meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
@@ -682,22 +736,61 @@ const Sim = {
   },
 
   /* --- derived numbers --- */
-  organic() {
+  /** Search traffic before reputation (also sizes share bursts). */
+  searchTraffic() {
     return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult');
   },
-  /** Visitors/s each resource can serve, after health and outages. */
-  capacityBy() {
-    const f = (this.stat('health.capFloor') + (1 - this.stat('health.capFloor')) * state.health / 100) * this.stat('site.up');
+  /** Organic/referral multiplier from reputation. */
+  reputationMult() {
+    const lo = this.stat('reputation.minMult'), hi = this.stat('reputation.maxMult');
+    return lo + (hi - lo) * state.reputation;
+  },
+  /** Visitors/s per channel: organic + paid + referral + direct, after reputation and spikes. */
+  traffic() {
+    const t = {
+      organic:  this.searchTraffic(),
+      paid:     this.stat('traffic.paid'),
+      referral: this.stat('traffic.referralBase') + state.posts * this.stat('traffic.referralPerPost'),
+      direct:   this.stat('traffic.directBase') + state.subscribers * this.stat('traffic.perSubscriber'),
+    };
+    for (const b of state.boosts) t[b.channel] += b.visitors;
+    const rep = this.reputationMult(), spike = this.stat('traffic.spike');
+    for (const c of CHANNELS) t[c] *= spike * (REPUTATION_CHANNELS.includes(c) ? rep : 1);
+    return t;
+  },
+  storageUsed() { return state.posts * this.stat('storage.perPost') + state.logsGB; },
+  /** Share of compute/bandwidth capacity left after health and outages. */
+  capacityFactor() {
+    const floor = this.stat('health.capFloor');
+    return (floor + (1 - floor) * state.health / 100) * this.stat('site.up');
+  },
+  /** Load per resource = demand / capacity (1 = full). */
+  loads(visitors) {
+    const f = this.capacityFactor();
+    const ratio = (demand, cap) => cap > 0 ? demand / cap : Infinity;
     return {
-      bandwidth: this.stat('capacity.bandwidth') / this.stat('perVisitor.bandwidth') * f,
-      compute:   this.stat('capacity.compute') / this.stat('perVisitor.compute') * f,
+      compute:   ratio(visitors * this.stat('perVisitor.compute'), this.stat('capacity.compute') * f),
+      bandwidth: ratio(visitors * this.stat('perVisitor.bandwidth'), this.stat('capacity.bandwidth') * f),
+      storage:   ratio(this.storageUsed(), this.stat('capacity.storage')),
     };
   },
-  capacity() { return Math.min(...Object.values(this.capacityBy())); },
-  revenuePerVisitor() { return this.stat('revenue.perVisitor'); },
+  /** Latency (ms) and bounce share at a load: flat below latency.slowAt, climbing to 100%, capped above. */
+  latencyAt(load) {
+    const at = this.stat('latency.slowAt');
+    const s = Math.max(0, Math.min(1, (load - at) / (1 - at)));
+    return {
+      latency: this.stat('latency.base') * (1 + (this.stat('latency.slowMult') - 1) * s),
+      bounce: this.stat('latency.maxBounce') * s,
+    };
+  },
+  revenuePerVisitor() { return this.stat('revenue.conversion') * this.stat('revenue.value'); },
+  upkeep() {
+    if (this._upkeep == null) this._upkeep = upkeepOf(state.upgrades);
+    return this._upkeep;
+  },
   sliderCost(d) { return d.costPerSec * (state.sliders[d.id] || 0); },
   burstSize(op) {
-    let v = Math.max(op.min || 0, this.organic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
+    let v = Math.max(op.min || 0, this.searchTraffic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
     if (op.scaleStat) v *= this.stat(op.scaleStat);
     return v;
   },
@@ -734,7 +827,7 @@ const Sim = {
         state[op.target] = Math.min(op.max ?? Infinity, state[op.target] + op.value);
       } else if (op.op === 'burst') {
         const v = this.burstSize(op);
-        state.boosts.push({ source: a.id, visitors: v, remaining: op.duration });
+        state.boosts.push({ source: a.id, channel: op.channel, visitors: v, remaining: op.duration });
         if (!auto) this.say(`${a.name}: +${fmtNum(v)} visitors/s for ${op.duration}s`);
       }
     }
@@ -777,39 +870,54 @@ const Sim = {
       else sliderSpend += cost;
     }
 
-    // Demand
-    const organic = this.organic();
-    const boost = state.boosts.reduce((s, b) => s + b.visitors, 0);
-    const paid = this.stat('traffic.paid');
-    const demand = (organic + boost + paid) * this.stat('traffic.spike');
-
     // Health decays; at 0 the site is down
     const prevHealth = state.health;
     state.health = Math.max(0, state.health - this.stat('health.decay') * dt);
     if (prevHealth > 0 && state.health === 0) this.say('Site is DOWN! Do maintenance!');
 
-    // Capacity and bottleneck: the resource that serves the fewest visitors/s
-    const caps = this.capacityBy();
-    let bottleneck = null, cap = Infinity;
-    for (const r in caps) if (caps[r] < cap) { cap = caps[r]; bottleneck = r; }
-    if (state.health <= 0) cap = 0;
-    const load = cap > 0 ? demand / cap : Infinity;
-    // Slow above 70% load: some visitors bounce
-    const bounce = load <= 0.7 ? 0 : Math.min(0.3, (Math.min(load, 1) - 0.7));
-    const served = Math.min(demand, cap) * (1 - bounce);
-    const dropped = Math.max(0, demand - cap);
+    // 1. Traffic arrives: organic + paid + referral + direct
+    const traffic = this.traffic();
+    const visitors = CHANNELS.reduce((sum, c) => sum + traffic[c], 0);
 
-    // Revenue and newsletter growth
-    const revenue = served * this.revenuePerVisitor();
+    // 2-4. Load per resource; the highest load is the bottleneck
+    const loads = this.loads(visitors);
+    let bottleneck = RESOURCES[0];
+    for (const r of RESOURCES) if (loads[r] > loads[bottleneck]) bottleneck = r;
+    const load = loads[bottleneck];
+    const down = state.health <= 0 || this.stat('site.up') <= 0;
+
+    // 5. Over 100% the excess is dropped; from 70% latency climbs and visitors bounce
+    const through = down ? 0 : Math.min(1, 1 / load);
+    const { latency, bounce } = this.latencyAt(load);
+    const served = visitors * through * (1 - bounce);
+    const dropped = visitors * (1 - through);
+    const bounced = visitors * through * bounce;
+
+    // Served visitors write logs that fill the disk, and some subscribe
+    state.logsGB += served * this.stat('storage.perVisitor') * dt;
     state.subscribers += served * this.stat('newsletter.signupRate') * dt;
 
-    state.money += revenue * dt - sliderSpend;
-    state.totalEarned += revenue * dt;
+    // 6. Revenue = served x conversion x value. Upkeep never eats more than revenue, so net >= trickle
+    const revenue = served * this.revenuePerVisitor();
+    const upkeep = this.upkeep();
+    const upkeepPaid = Math.min(upkeep, revenue);
+    const trickle = this.stat('income.trickle');
+    const adSpend = SLIDERS.reduce((sum, d) => sum + this.sliderCost(d), 0);
+
+    state.money += (trickle + revenue - upkeepPaid) * dt - sliderSpend;
+    state.totalEarned += (trickle + revenue) * dt;
     state.simTime += dt;
 
+    // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster
+    const quality = visitors > 0 ? served / visitors : (down ? 0 : 1);
+    const rate = this.stat(quality > state.reputation ? 'reputation.gainRate' : 'reputation.lossRate');
+    state.reputation += (quality - state.reputation) * Math.min(1, rate * dt);
+
     this.last = {
-      demand, served, dropped, cap, load, bottleneck,
-      income: revenue - SLIDERS.reduce((s, d) => s + this.sliderCost(d), 0),
+      traffic, visitors, demand: visitors, served, dropped, bounced, loads, bottleneck, load, down,
+      latency: down ? Infinity : latency, bounce,
+      revenue, upkeep, upkeepPaid, trickle, adSpend,
+      income: trickle + revenue - upkeepPaid - adSpend,
     };
   },
 };
@@ -852,6 +960,13 @@ const Save = {
     for (const id in s.autoTimers) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.autoTimers[id];
     if (!Sim.era(s.era)) s.era = 1;
     if (!Array.isArray(s.boosts)) s.boosts = [];
+    // Saves from before task-06: boosts had no channel; take it from the tap that made them
+    for (const b of s.boosts) if (!CHANNELS.includes(b.channel)) {
+      const burst = ROW[b.source]?.onTap?.find(op => op.op === 'burst');
+      b.channel = burst?.channel || 'direct';
+    }
+    if (!(typeof s.reputation === 'number' && s.reputation >= 0 && s.reputation <= 1)) s.reputation = fresh.reputation;
+    if (!(typeof s.logsGB === 'number' && s.logsGB >= 0)) s.logsGB = 0;
     if (!Array.isArray(s.mods)) s.mods = [];
     s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
     Sim.dirty();
@@ -1001,6 +1116,7 @@ function resourcesFixedBy(d) {
     const [group, name] = m.stat.split('.');
     if (group === 'capacity' && up) out.add(name);
     if (group === 'perVisitor' && !up) out.add(name);
+    if (group === 'storage' && !up) out.add('storage');
     if (m.stat === 'health.decay' && !up) out.add('health');
   }
   return out;
@@ -1053,11 +1169,11 @@ const UI = {
     this.el.visitors.textContent = fmtNum(L.served) + '/s';
     this.el.dropped.textContent = L.dropped > 0.05 ? `${fmtNum(L.dropped)}/s dropped` : '';
     this.el.dropped.className = 'stat-label bad';
-    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts`;
+    this.el.subs.textContent = `${fmtNum(Math.floor(state.subscribers))} subs · ${state.posts} posts · rep ${Math.round(state.reputation * 100)}%`;
 
     // Status
     let status = 'Healthy', cls = 'good';
-    if (state.health <= 0 || Sim.stat('site.up') <= 0) { status = 'DOWN'; cls = 'bad'; }
+    if (L.down) { status = 'DOWN'; cls = 'bad'; }
     else if (L.load > 1) { status = 'Overloaded'; cls = 'bad'; }
     else if (L.load > 0.7 || state.health < 40) { status = 'Slow'; cls = 'warn'; }
     this.el.status.textContent = status;
@@ -1066,7 +1182,11 @@ const UI = {
     // Meters: load of the bottleneck resource
     const loadPct = isFinite(L.load) ? L.load * 100 : 100;
     this.el['load-label'].textContent = `${RESOURCE_NAMES[L.bottleneck] || 'Server'} load`;
-    this.el['load-text'].textContent = isFinite(L.load) ? `${Math.round(loadPct)}%  (${fmtNum(L.demand)} / ${fmtNum(L.cap)} per s)` : 'offline';
+    let detail;
+    if (L.bottleneck === 'storage') detail = `${Sim.storageUsed().toFixed(2)} / ${fmtNum(Sim.stat('capacity.storage'))} GB`;
+    else detail = `${fmtNum(L.visitors)} / ${fmtNum(L.load > 0 ? L.visitors / L.load : Infinity)} visitors/s`;
+    if (L.load > Sim.stat('latency.slowAt') && isFinite(L.latency)) detail += ` · ${Math.round(L.latency)} ms`;
+    this.el['load-text'].textContent = L.down || !isFinite(L.load) ? 'offline' : `${Math.round(loadPct)}%  (${detail})`;
     this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
     this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
     this.el['health-text'].textContent = Math.ceil(state.health) + '%';
@@ -1246,7 +1366,15 @@ const DebugUI = {
 
   refresh() {
     const era = Sim.era(state.era);
-    $('debug-info').textContent = `v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`;
+    const L = Sim.last, pct = v => isFinite(v) ? Math.round(v * 100) + '%' : '∞';
+    const lines = [`v${VERSION} · speed x${Sim.speed} · era ${era.id} (${era.name}) · ${fmtMoney(state.money)} · ${fmtDuration(state.simTime)} played`];
+    if (L.traffic) {
+      lines.push('Traffic/s: ' + CHANNELS.map(c => `${c} ${fmtNum(L.traffic[c])}`).join(', ') + ` · rep ${pct(state.reputation)} (x${Sim.reputationMult().toFixed(2)})`);
+      lines.push('Load: ' + RESOURCES.map(r => `${r} ${pct(L.loads[r])}`).join(', ') + ` · bottleneck ${L.bottleneck}`);
+      lines.push(`Served ${fmtNum(L.served)}/s, bounced ${fmtNum(L.bounced)}/s, dropped ${fmtNum(L.dropped)}/s · ${isFinite(L.latency) ? Math.round(L.latency) + ' ms' : 'down'}`);
+      lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
+    }
+    $('debug-info').textContent = lines.join('\n');
     for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);
     for (const b of this.eraBtns) b.classList.toggle('on', +b.dataset.era === state.era);
   },
