@@ -384,7 +384,7 @@ Build a headless version of the sim that a simple bot plays (always buying the b
 
 ## Module 7: Graphics and UI
 
-The screen centres on a live traffic map: requests flow as dots from visitors through your infrastructure, so bottlenecks and spikes are visible, not just numbers. Visual style is on hold until the inspiration references arrive; the layout below is a working draft.
+The screen centres on a live traffic map: requests flow as dots from visitors through your infrastructure, so bottlenecks and spikes are visible, not just numbers. Visual style: abstract nodes and lines (decided 2026-12-21) on the dark palette: a faint dot-grid backdrop, glowing pipes, shaded component boxes with a green/amber/red status strip, round glowing request dots.
 
 **Startup setup screen (start of each run)**
 
@@ -407,7 +407,7 @@ The screen centres on a live traffic map: requests flow as dots from visitors th
 - Haptic tap feedback, satisfying sounds for purchases, and a clear alarm for crashes.
 - One-handed play: everything important within thumb reach in the bottom two thirds.
 
-**Waiting on you:** visual references (games, apps, art styles), colour mood, and whether the map should be abstract (nodes and lines), pixel art, or isometric server rooms.
+**Decided:** the map is abstract (nodes and lines), not pixel art or isometric. Sounds are synthesised in the browser (no audio files); haptics use the vibrate API where the phone supports it (Android); a footer toggle cycles sound / vibrate only / muted. Reference games and a colour mood can still refine the palette later.
 
 ## Build plan
 
@@ -438,7 +438,7 @@ Seven milestones, each ending with something playable on your phone. Gameplay co
 **M4: Traffic map and graphics pass (Module 7)**
 
 - [ ] Live traffic map with flowing request dots and a pulsing bottleneck
-- [ ] Visual style from your inspiration references
+- [x] Visual style (abstract), sound and haptics
 
 **M5: Balancing tool (Module 6)**
 

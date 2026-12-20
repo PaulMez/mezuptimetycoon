@@ -18,7 +18,7 @@ const FounderUI = {
       row.innerHTML = '<div class="perk-info"><div class="perk-name"></div><div class="perk-desc"></div><div class="perk-now"></div></div><button type="button" class="small perk-buy"></button>';
       row.querySelector('.perk-desc').textContent = p.desc;
       const btn = row.querySelector('.perk-buy');
-      btn.addEventListener('click', () => { if (Sim.buyPerk(p.id)) { this.refresh(); Save.save(); } });
+      btn.addEventListener('click', () => { if (Feel.bought(Sim.buyPerk(p.id), btn)) { this.refresh(); Save.save(); } });
       $('founder-perks').appendChild(row);
       return { p, name: row.querySelector('.perk-name'), now: row.querySelector('.perk-now'), btn };
     });
@@ -29,6 +29,7 @@ const FounderUI = {
     const name = state.startup?.name;
     const run = Sim.sellCompany();
     if (!run) return;
+    Feel.launched(true);
     Save.save();
     UI.applyStartup();
     Sim.tick();
