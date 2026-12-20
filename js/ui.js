@@ -23,12 +23,17 @@ function resourcesFixedBy(d) {
   return out;
 }
 
+/** 'Static site' -> 'static site', but keep acronyms: 'CMS blog' stays. */
+const lowerFirst = t => /^[A-Z][A-Z]/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1);
+
 const UI = {
   el: {},
 
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-label', 'load-text', 'load-bar',
-                      'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name']) this.el[id] = $(id);
+                      'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
+                      'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch']) this.el[id] = $(id);
+    this.el['era-launch'].addEventListener('click', () => Sim.advanceEra());
     this.el.version.textContent = 'v' + VERSION;
 
     this.el.actionBtns = {};
@@ -67,6 +72,62 @@ const UI = {
     this.el['site-name'].textContent = st ? st.name : '';
     document.title = st ? `${st.name} · Uptime Tycoon` : 'Uptime Tycoon';
     this.el.actionBtns.write.name.textContent = `Write a ${Sim.niche().post}`;
+  },
+
+  /** Build the gate rows for the current era (once per era; render() only updates them). */
+  buildEraRows(g) {
+    const box = this.el['era-rows'];
+    box.textContent = '';
+    this.el.gateRows = [];
+    const add = () => {
+      const row = document.createElement('div');
+      row.className = 'gate-row';
+      row.innerHTML = '<div class="meter-row"><span></span><span></span></div><div class="bar"><div></div></div>';
+      box.appendChild(row);
+      const [label, value] = row.querySelectorAll('.meter-row span');
+      const r = { row, label, value, bar: row.querySelector('.bar > div') };
+      this.el.gateRows.push(r);
+      return r;
+    };
+    for (const { c } of g ? g.rows : []) {
+      const info = c.metric ? METRIC_INFO[c.metric] : { label: c.stat, fmt: 'count', measured: true };
+      add().label.textContent = info.label[0].toUpperCase() + info.label.slice(1) + (c.for ? ` for ${fmtDuration(c.for)}` : '')
+        + (info.measured ? '' : ' (coming soon)');
+    }
+    if (g) add().label.textContent = `Launch cost`;
+    this.el.eraShown = state.era;
+  },
+
+  renderEra() {
+    const era = Sim.era(state.era), g = Sim.gate();
+    if (this.el.eraShown !== state.era) this.buildEraRows(g);
+    this.el['era-title'].textContent = `Era ${era.id}/${CONTENT.eras.length} · ${era.name}`;
+    this.el['era-earns'].textContent = Sim.streams().map(m => m.name).join(' + ');
+    this.el.era.classList.toggle('ready', !!g?.canLaunch);
+    this.el['era-launch'].hidden = !g;
+    if (!g) { this.el['era-next'].textContent = `${era.business}. The final era.`; return; }
+    this.el['era-next'].textContent = `Next: ${g.next.name}, ${lowerFirst(g.next.business)}`;
+    const fmt = (c, v) => {
+      const f = c.metric ? METRIC_INFO[c.metric].fmt : 'count';
+      return f === 'money' ? fmtMoney(v) : f === 'pct' ? (v * 100).toFixed(1).replace(/\.0$/, '') + '%' : fmtNum(Math.floor(v));
+    };
+    const show = (r, ratio, met, text) => {
+      r.value.textContent = text;
+      r.bar.style.width = Math.min(100, Math.max(0, ratio) * 100) + '%';
+      r.bar.style.background = met ? 'var(--good)' : 'var(--info)';
+      r.row.classList.toggle('met', met);
+    };
+    g.rows.forEach((row, i) => {
+      let text = `${fmt(row.c, row.value)} / ${fmt(row.c, row.target)}`;
+      let ratio = row.target > 0 ? row.value / row.target : 1;
+      if (row.c.for) { text += ` · held ${fmtDuration(row.held)}`; ratio = Math.min(ratio, row.held / row.c.for); }
+      show(this.el.gateRows[i], ratio, row.met, (row.met ? '✓ ' : '') + text);
+    });
+    show(this.el.gateRows[g.rows.length], state.money / g.cost, g.affordable,
+      (g.affordable ? '✓ ' : '') + `${fmtMoney(state.money)} / ${fmtMoney(g.cost)}`);
+    const b = this.el['era-launch'];
+    b.disabled = !g.canLaunch;
+    b.textContent = g.canLaunch ? `Launch ${g.next.name} · ${fmtMoney(g.cost)}` : g.ready ? `Save up ${fmtMoney(g.cost)} to launch` : `Reach the goals to launch ${g.next.name}`;
   },
 
   render() {
@@ -131,6 +192,8 @@ const UI = {
         r.desc.textContent = needs ? 'Needs subscribers' : `+${fmtNum(Sim.burstSize(burst))} visitors/s for ${burst.duration}s`;
       }
     }
+
+    this.renderEra();
 
     // Upgrades; flag the ones that fix the current bottleneck
     const bottleneck = L.load > 0.9 ? L.bottleneck : state.health < 40 ? 'health' : null;

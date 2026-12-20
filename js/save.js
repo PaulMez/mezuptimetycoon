@@ -37,6 +37,15 @@ const Save = {
     for (const id in s.cooldowns) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.cooldowns[id];
     for (const id in s.autoTimers) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.autoTimers[id];
     if (!Sim.era(s.era)) s.era = 1;
+    // Era progression (task-11): gate tallies, the rolling game day, 'for' timers
+    const tally = newState().tally;
+    for (const k in tally) { const v = saved.tally?.[k]; if (typeof v === 'number' && v >= 0) tally[k] = v; }
+    s.tally = tally;
+    const w = saved.window, n = CONTENT.progression.windowBuckets;
+    const okList = a => Array.isArray(a) && a.length === n && a.every(v => typeof v === 'number' && v >= 0);
+    s.window = w && okList(w.served) && okList(w.revenue) && Number.isInteger(w.i) && w.i >= 0 && w.i < n && w.t >= 0
+      ? w : newWindow();
+    if (!s.holds || typeof s.holds !== 'object' || Array.isArray(s.holds)) s.holds = {};
     if (!Array.isArray(s.boosts)) s.boosts = [];
     // Saves from before task-06: boosts had no channel; take it from the tap that made them
     for (const b of s.boosts) if (!CHANNELS.includes(b.channel)) {

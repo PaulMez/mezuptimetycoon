@@ -42,11 +42,23 @@
 
    eras      id, name, business, earnsFrom, revenueModel, bottleneck,
              targetTime (s from run start), advanceWhen: [conditions] (all must hold),
+             revenueModel: a key of revenueModels. Streams layer: in era n the site earns from
+             the models of eras 1..n together, so earlier upgrades keep paying.
              variants: [{ id, name, desc, post, effects }] (startup setup screen, task-07)
                post: what one piece of content is called in this niche (flavour text)
                The era 1 variant picked at setup is the run's niche; its effects always apply.
              CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
-             Metrics are listed in METRICS below.
+             Metrics are listed in METRIC_INFO below.
+             Leaving era n also costs launchCost(n) = launchBase * costStep^(n-1) (the money half
+             of every gate; the condition list is the skill half).
+
+   revenueModels  id: { name, conversion, value, counts? } or { name, planned: 'task-NN' }.
+             revenue/s from a model = served/s x stat[conversion] x stat[value].
+             counts: a metric that tallies conversions (e.g. 'sales' for the era 2 gate).
+
+   progression  costStep (era n content costs ~costStep^(n-1) x era 1's: the ~1,000x step),
+             launchBase ($ to leave era 1), daySeconds (one game day: 'a day' and 'a month' metrics
+             read the last game day), windowBuckets (slices of that rolling day).
 
    events    id, name, era, desc (designdoc Module 5)
              trigger:   { type:'random', meanInterval } | { type:'threshold', metric, gte }
@@ -99,6 +111,14 @@ const CONTENT = {
     'revenue.conversion': { base: 0.5,  unit: 'share',      desc: 'Share of served visitors who convert (era 1: see an ad)' },
     'revenue.value':      { base: 0.2,  unit: '$',          desc: 'Money per conversion (era 1: per ad view)' },
     'income.trickle':     { base: 0.01, unit: '$/s',        desc: 'Old posts and returning readers: always earned' },
+    'revenue.mult':       { base: 1,    unit: 'x',          desc: 'Multiplier on every revenue stream (events)' },
+    // Revenue models of later eras (they add to ad views, see revenueModels)
+    'sales.conversion':   { base: 0.02, unit: 'share',      desc: 'Era 2: share of served visitors who buy an e-book' },
+    'sales.price':        { base: 12,   unit: '$',          desc: 'Era 2: e-book price' },
+    'affiliate.conversion':{ base: 0.04, unit: 'share',     desc: 'Era 3: share of served visitors who buy through an affiliate link' },
+    'affiliate.value':    { base: 25,   unit: '$',          desc: 'Era 3: commission per affiliate purchase' },
+    'orders.conversion':  { base: 0.03, unit: 'share',      desc: 'Era 4: share of served visitors who place an order' },
+    'orders.basket':      { base: 60,   unit: '$',          desc: 'Era 4: average basket size' },
     // Audience
     'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
     'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
@@ -228,6 +248,26 @@ const CONTENT = {
       advanceWhen: [{ metric: 'valuation', gte: 1e12 }] }, // IPO target: placeholder until prestige is designed
   ],
 
+  // How each era's business earns (designdoc Module 3 'Earns from'). Eras 5-9 come with milestone M6.
+  revenueModels: {
+    adViews:      { name: 'Ad views',        conversion: 'revenue.conversion',   value: 'revenue.value' },
+    sales:        { name: 'E-book sales',    conversion: 'sales.conversion',     value: 'sales.price', counts: 'sales' },
+    affiliate:    { name: 'Affiliate links', conversion: 'affiliate.conversion', value: 'affiliate.value' },
+    orders:       { name: 'Store orders',    conversion: 'orders.conversion',    value: 'orders.basket', counts: 'orders' },
+    commission:   { name: 'Booking commission', planned: 'M6' },
+    mrr:          { name: 'Subscriptions (MRR)', planned: 'M6' },
+    platformFees: { name: 'Platform fees',   planned: 'M6' },
+    cloud:        { name: 'Cloud services',  planned: 'M6' },
+  },
+
+  // Era gates and the cost step between eras (designdoc Module 6 'Cost and output curves')
+  progression: {
+    costStep: 1000,     // each era's costs start ~1,000x the previous era's (hosting tiers: 60 > 1e4 > 1e7 > 1e10)
+    launchBase: 100,    // $ to launch era 2; era n+1 costs launchBase * costStep^(n-1)
+    daySeconds: 60,     // one game day = 1 minute, so 'visitors a day' and '$ a month' are reachable in play
+    windowBuckets: 24,  // the rolling day is kept as 24 'hours'
+  },
+
   // Startup setup screen (designdoc Module 7). Niches are the era 1 variants above.
   setup: {
     names: ['Byte Bakery', 'Pixel Pantry', 'Cloud Nine Notes', 'Tiny Tabs', 'Ping Pong Press', 'Null Pointer',
@@ -259,15 +299,28 @@ const CONTENT = {
     { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
       trigger: { type: 'countdown', every: 6 * 3600 },
       warning: 600, duration: null,
-      effects: [{ stat: 'revenue.value', op: 'mult', value: 0.5 }],
+      effects: [{ stat: 'revenue.mult', op: 'mult', value: 0.5 }],
       preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
       responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
   ],
 };
 
-// Metrics a condition (era gate, event trigger) may name. Ones the sim cannot measure yet read as 0.
-const METRICS = ['earned', 'sales', 'visitorsPerDay', 'revenuePerMonth', 'activeSellers', 'mrr',
-                 'uptime', 'merchants', 'valuation', 'storageLoad'];
+// Metrics a condition (era gate, event trigger) may name, with how the era card shows them.
+// Ones the sim cannot measure yet (measured: false) read as 0 until their era is built.
+const METRIC_INFO = {
+  earned:          { label: 'earned',            fmt: 'money', measured: true },
+  sales:           { label: 'sales',             fmt: 'count', measured: true },
+  orders:          { label: 'orders',            fmt: 'count', measured: true },
+  visitorsPerDay:  { label: 'visitors a day',    fmt: 'count', measured: true },
+  revenuePerMonth: { label: 'revenue a month',   fmt: 'money', measured: true },
+  activeSellers:   { label: 'active sellers',    fmt: 'count' },
+  mrr:             { label: 'MRR',               fmt: 'money' },
+  uptime:          { label: 'uptime',            fmt: 'pct' },
+  merchants:       { label: 'merchants',         fmt: 'count' },
+  valuation:       { label: 'IPO valuation',     fmt: 'money' },
+  storageLoad:     { label: 'storage used',      fmt: 'pct', measured: true },
+};
+const METRICS = Object.keys(METRIC_INFO);
 // Traffic sources (designdoc Module 2). Reputation multiplies the ones in REPUTATION_CHANNELS.
 const CHANNELS = ['organic', 'paid', 'referral', 'direct'];
 const REPUTATION_CHANNELS = ['organic', 'referral'];
@@ -368,6 +421,8 @@ function validateContent(C) {
     const w = `era ${e.id}`;
     if (e.id !== i + 1) err(w, 'eras must be numbered 1, 2, 3... in order');
     if (!e.name || !e.revenueModel) err(w, 'needs name and revenueModel');
+    else if (!(C.revenueModels || {})[e.revenueModel]) err(w, `unknown revenueModel '${e.revenueModel}'`);
+    for (const c of e.advanceWhen || []) if (c.for != null && !(num(c.for) && c.for > 0)) err(w, "condition 'for' must be seconds > 0");
     if (!Array.isArray(e.advanceWhen) || !e.advanceWhen.length) err(w, 'needs advanceWhen conditions');
     conds(w, e.advanceWhen);
     for (const v of e.variants || []) {
@@ -375,6 +430,30 @@ function validateContent(C) {
       mods(`${w} variant ${v.id}`, v.effects);
     }
   });
+  for (const [id, m] of Object.entries(C.revenueModels || {})) {
+    const w = `revenueModel ${id}`;
+    if (!m.name) err(w, 'needs name');
+    if (m.planned) continue;
+    for (const k of ['conversion', 'value']) if (!C.stats[m[k]]) err(w, `${k} must name a stat`);
+    if (m.counts && !(METRIC_INFO[m.counts] && METRIC_INFO[m.counts].measured)) err(w, `counts must name a measured metric`);
+  }
+  if (C.revenueModels && C.eras[0] && C.revenueModels[C.eras[0].revenueModel]?.planned) err('era 1', 'revenue model cannot be planned');
+  const pr = C.progression || {};
+  if (!(num(pr.costStep) && pr.costStep > 1)) err('progression', 'costStep must be > 1');
+  if (!(num(pr.launchBase) && pr.launchBase > 0)) err('progression', 'launchBase must be > 0');
+  if (!(num(pr.daySeconds) && pr.daySeconds > 0)) err('progression', 'daySeconds must be > 0');
+  if (!(Number.isInteger(pr.windowBuckets) && pr.windowBuckets > 1)) err('progression', 'windowBuckets must be an integer > 1');
+  // Tiered rows that span eras should step up by about costStep per era (designdoc Module 6)
+  for (const u of C.upgrades) if (u.tiers && num(pr.costStep)) {
+    const firstOf = {};
+    for (const t of u.tiers) { const e = t.era || u.era; if (num(t.cost) && firstOf[e] == null) firstOf[e] = t.cost; }
+    const es = Object.keys(firstOf).map(Number).sort((a, b) => a - b);
+    for (let i = 1; i < es.length; i++) {
+      const perEra = Math.pow(firstOf[es[i]] / firstOf[es[i - 1]], 1 / (es[i] - es[i - 1]));
+      if (perEra < pr.costStep / 10 || perEra > pr.costStep * 10)
+        err(`upgrade ${u.id}`, `era ${es[i]} tier costs x${Math.round(perEra)} per era, expected ~x${pr.costStep}`);
+    }
+  }
   const era1Variants = C.eras[0]?.variants || [];
   if (!era1Variants.length) err('era 1', 'needs variants (the niches on the setup screen)');
   for (const v of era1Variants) if (!v.post) err(`era 1 variant ${v.id}`, 'needs post (flavour text)');

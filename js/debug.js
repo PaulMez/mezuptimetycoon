@@ -61,6 +61,8 @@ const DebugUI = {
       lines.push('Traffic/s: ' + CHANNELS.map(c => `${c} ${fmtNum(L.traffic[c])}`).join(', ') + ` · rep ${pct(state.reputation)} (x${Sim.reputationMult().toFixed(2)})`);
       lines.push('Load: ' + RESOURCES.map(r => `${r} ${pct(L.loads[r])}`).join(', ') + ` · bottleneck ${L.bottleneck}`);
       lines.push(`Served ${fmtNum(L.served)}/s, bounced ${fmtNum(L.bounced)}/s, dropped ${fmtNum(L.dropped)}/s · ${isFinite(L.latency) ? Math.round(L.latency) + ' ms' : 'down'}`);
+      lines.push('Streams/s: ' + Sim.streams().map(m => `${m.id} ${fmtMoney(L.streams?.[m.id] || 0)}`).join(', ')
+        + ` · day: ${fmtNum(Sim.metric('visitorsPerDay'))} visitors, ${fmtMoney(Sim.windowSum('revenue'))}`);
       lines.push(`Revenue ${fmtMoney(L.revenue)}/s + trickle ${fmtMoney(L.trickle)}/s − upkeep ${fmtMoney(L.upkeepPaid)}/s (of ${fmtMoney(L.upkeep)}) − ads ${fmtMoney(L.adSpend)}/s = ${fmtMoney(L.income)}/s`);
     }
     $('debug-info').textContent = lines.join('\n');

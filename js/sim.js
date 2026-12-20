@@ -68,10 +68,58 @@ const Sim = {
   /* --- conditions (era gates, event prevention) --- */
   metric(name) {
     if (name === 'earned') return state.totalEarned;
+    if (name in state.tally) return state.tally[name];
+    if (name === 'visitorsPerDay') return this.windowSum('served');
+    if (name === 'revenuePerMonth') return this.windowSum('revenue') * 30;
     if (name === 'storageLoad') return this.storageUsed() / this.stat('capacity.storage');
-    return 0; // not measured yet: later tasks add sales, MRR, uptime...
+    return 0; // not measured yet: later eras add sellers, MRR, uptime...
   },
-  meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
+  /** Total over the rolling game day (the slice being filled plus the full ones before it). */
+  windowSum(key) { return state.window[key].reduce((a, b) => a + b, 0); },
+  conditionValue(c) { return c.metric ? this.metric(c.metric) : this.stat(c.stat); },
+  meets(c) { return this.conditionValue(c) >= c.gte; },
+
+  /* --- eras: gates, launch cost, revenue streams --- */
+  /** $ to leave era `id` for the next one: the money half of the gate, ~costStep x per era. */
+  launchCost(id = state.era) {
+    const p = CONTENT.progression;
+    return p.launchBase * Math.pow(p.costStep, id - 1);
+  },
+  nextEra() { return this.era(state.era + 1) || null; },
+  /** The current era's gate: one row per condition, plus whether it can be launched now. */
+  gate() {
+    const next = this.nextEra();
+    if (!next) return null;
+    const rows = this.era(state.era).advanceWhen.map((c, i) => {
+      const value = this.conditionValue(c);
+      const held = c.for ? (state.holds[i] || 0) : null;
+      return { c, value, target: c.gte, held, met: value >= c.gte && (!c.for || held >= c.for) };
+    });
+    const cost = this.launchCost();
+    const ready = rows.every(r => r.met);
+    return { next, rows, cost, ready, affordable: state.money >= cost, canLaunch: ready && state.money >= cost };
+  },
+  /** Pay the launch cost and start the next era. Earlier upgrades and revenue streams keep working. */
+  advanceEra() {
+    const g = this.gate();
+    if (!g || !g.canLaunch) return false;
+    state.money -= g.cost;
+    this.setEra(g.next.id);
+    const m = CONTENT.revenueModels[g.next.revenueModel];
+    if (m && !m.planned) this.say(`Era ${g.next.id}: ${g.next.name}! ${g.next.business}. New income: ${m.name.toLowerCase()}`);
+    return true;
+  },
+  /** Revenue models earning now: those of every era reached so far (they layer, not replace). */
+  streams() {
+    if (this._streamsEra !== state.era) {
+      const ids = [...new Set(CONTENT.eras.filter(e => e.id <= state.era).map(e => e.revenueModel))];
+      this._streams = ids.filter(id => !CONTENT.revenueModels[id].planned).map(id => ({ id, ...CONTENT.revenueModels[id] }));
+      this._streamsEra = state.era;
+    }
+    return this._streams;
+  },
+  /** Revenue/s per served visitor from one stream. */
+  streamRate(m) { return this.stat(m.conversion) * this.stat(m.value) * this.stat('revenue.mult'); },
 
   /** Fire an event now (debug panel; the event engine with triggers and responses is task-09). */
   triggerEvent(id) {
@@ -91,6 +139,8 @@ const Sim = {
     const e = this.era(id);
     if (!e) return false;
     state.era = id;
+    state.holds = {};
+    this.dirty();
     this.say(`Era ${e.id}: ${e.name}`);
     return true;
   },
@@ -172,7 +222,7 @@ const Sim = {
       bounce: this.stat('latency.maxBounce') * s,
     };
   },
-  revenuePerVisitor() { return this.stat('revenue.conversion') * this.stat('revenue.value'); },
+  revenuePerVisitor() { return this.streams().reduce((sum, m) => sum + this.streamRate(m), 0); },
   upkeep() {
     if (this._upkeep == null) this._upkeep = upkeepOf(state.upgrades);
     return this._upkeep;
@@ -221,6 +271,25 @@ const Sim = {
       }
     }
     return true;
+  },
+
+  /** Add one tick to the rolling game day; start a fresh slice when the current one is full. */
+  recordWindow(served, revenue, dt) {
+    const w = state.window, n = w.served.length;
+    const slice = CONTENT.progression.daySeconds / n;
+    w.served[w.i] += served;
+    w.revenue[w.i] += revenue;
+    w.t += dt;
+    if (w.t >= slice) { w.t -= slice; w.i = (w.i + 1) % n; w.served[w.i] = 0; w.revenue[w.i] = 0; }
+  },
+
+  /** Time each 'for' condition of the current gate has held without a break. */
+  updateHolds(dt) {
+    const conds = this.era(state.era).advanceWhen;
+    conds.forEach((c, i) => {
+      if (!c.for) return;
+      state.holds[i] = this.meets(c) ? (state.holds[i] || 0) + dt : 0;
+    });
   },
 
   /** Advance the simulation by exactly one fixed tick. */
@@ -286,8 +355,15 @@ const Sim = {
     state.logsGB += served * this.stat('storage.perVisitor') * dt;
     state.subscribers += served * this.stat('newsletter.signupRate') * dt;
 
-    // 6. Revenue = served x conversion x value. Upkeep never eats more than revenue, so net >= trickle
-    const revenue = served * this.revenuePerVisitor();
+    // 6. Revenue = served x conversion x value, summed over this era's and earlier eras' streams.
+    //    Upkeep never eats more than revenue, so net >= trickle
+    const streams = {};
+    let revenue = 0;
+    for (const m of this.streams()) {
+      streams[m.id] = served * this.streamRate(m);
+      revenue += streams[m.id];
+      if (m.counts) state.tally[m.counts] += served * this.stat(m.conversion) * dt;
+    }
     const upkeep = this.upkeep();
     const upkeepPaid = Math.min(upkeep, revenue);
     const trickle = this.stat('income.trickle');
@@ -296,6 +372,8 @@ const Sim = {
     state.money += (trickle + revenue - upkeepPaid) * dt - sliderSpend;
     state.totalEarned += (trickle + revenue) * dt;
     state.simTime += dt;
+    this.recordWindow(served * dt, revenue * dt, dt);
+    this.updateHolds(dt);
 
     // 7. Reputation drifts toward the share of visitors served well: up slowly, down faster
     const quality = visitors > 0 ? served / visitors : (down ? 0 : 1);
@@ -305,7 +383,7 @@ const Sim = {
     this.last = {
       traffic, visitors, demand: visitors, served, dropped, bounced, loads, bottleneck, load, down,
       latency: down ? Infinity : latency, bounce,
-      revenue, upkeep, upkeepPaid, trickle, adSpend,
+      revenue, streams, upkeep, upkeepPaid, trickle, adSpend,
       income: trickle + revenue - upkeepPaid - adSpend,
     };
   },
