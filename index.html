@@ -37,6 +37,7 @@
     user-select: none;
   }
   button { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
   #app {
     display: flex;
     flex-direction: column;
@@ -130,7 +131,7 @@
       <div><div class="stat-label">Site</div><div class="stat-value" id="status">Healthy</div><div class="stat-label" id="subs">0 subs</div></div>
     </div>
     <div class="meter">
-      <div class="meter-row"><span>Bandwidth load</span><span id="load-text">0%</span></div>
+      <div class="meter-row"><span id="load-label">Bandwidth load</span><span id="load-text">0%</span></div>
       <div class="bar"><div id="load-bar"></div></div>
     </div>
     <div class="meter">
@@ -185,7 +186,7 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
@@ -196,60 +197,335 @@ const MAX_TICKS_PER_FRAME = 250;
 
 /* ============================================================
    CONTENT DATA — all balancing lives here, not in code
-   Era 1: a personal blog on shared hosting, earning from banner ads.
+   ------------------------------------------------------------
+   Balancing = editing the numbers below. The sim never hard-codes a
+   game number; validateContent() checks this object at boot.
+
+   MODIFIER  { stat, op, value }  — how anything changes a number
+     op 'add'  : + value                  levelled rows: value * level
+     op 'pct'  : x (1 + value), the pcts on one stat are summed first
+                                          levelled rows: value * level
+     op 'mult' : x value                  levelled rows: value ^ level
+     final stat = (base + Σadd) * (1 + Σpct) * Πmult
+     In events, value may be [min, max]: rolled when the event fires.
+     In sliders, effects scale with the setting.
+
+   stats     Every number the sim reads: 'group.name': { base, unit, desc }.
+
+   upgrades  One row per button (designdoc Module 4). Common fields:
+               id, name, kind, era (first era it shows), cat (tab), desc
+               planned: 'task-NN' -> defined, but hidden until that task builds its mechanic
+             kind 'tap'      instant, free, manual. cooldown (s), onTap: [ops]
+                             { op:'gain', target:'posts'|'health', value, max? }
+                             { op:'burst', duration, min?, perOrganic?, perSubscriber?,
+                               scaleStat?, needs?: { subscribers }, needsMsg? }
+                             A stat 'cooldown.<id>' scales the cooldown; 'auto.<id>' taps it
+                             automatically (taps per second).
+             kind 'levelled' buy again and again. cost(n) = baseCost * growth^n, n = levels owned.
+                             maxLevel (omit = unlimited), upkeep ($/s per level), effects
+                             OR tiers: [{ name, era?, cost, upkeep, desc, effects }]:
+                             level n uses tiers[n-1] only (tiers replace, not stack);
+                             baseName names level 0.
+             kind 'oneoff'   bought once. cost, upkeep ($/s), effects
+             kind 'slider'   ongoing setting min..max by step; tapping cycles it.
+                             costPerSec and effects scale with the setting.
+             upkeep is charged by the throughput sim (task-06).
+
+   eras      id, name, business, earnsFrom, revenueModel, bottleneck,
+             targetTime (s from run start), advanceWhen: [conditions] (all must hold),
+             variants: [{ id, name, desc, effects }] (startup setup screen, task-07)
+             CONDITION { metric, gte } or { stat, gte }, optional for: seconds it must hold.
+             Metrics are listed in METRICS below.
+
+   events    id, name, era, desc (designdoc Module 5)
+             trigger:   { type:'random', meanInterval } | { type:'threshold', metric, gte }
+                        | { type:'countdown', every } | { type:'scheduled', every }
+             warning:   seconds, [min, max] or 'meter' (visible on a meter)
+             duration:  seconds, [min, max] or null (until a response fixes it)
+             effects:   modifiers active while it runs
+             preparedBy: upgrade ids that blunt it; preventedBy: conditions that stop it
+             responses: [{ id, name, cost?, cooldown?, endsEvent?, effects?, duration? }]
+             The event engine (forecast, triggers, responses) is task-09.
    ============================================================ */
 const CONTENT = {
-  base: {
-    organic: 0.5,            // visitors/s from search with zero posts
-    perPost: 0.1,            // visitors/s each blog post adds (before SEO)
-    bandwidth: 3,            // visitors/s the starting plan can serve
-    revenuePerVisitor: 0.10, // $ per served visitor from banner ads
-    healthDecay: 0.25,       // health % lost per second
-    signupRate: 0.01,        // share of served visitors who join the newsletter
+  stats: {
+    // Traffic (visitors/s)
+    'traffic.searchBase': { base: 0.5,  unit: 'visitors/s', desc: 'Search traffic with zero posts' },
+    'traffic.perPost':    { base: 0.1,  unit: 'visitors/s', desc: 'Search traffic each post adds' },
+    'traffic.organicMult':{ base: 1,    unit: 'x',          desc: 'Multiplier on search traffic (SEO, SSL)' },
+    'traffic.paid':       { base: 0,    unit: 'visitors/s', desc: 'Visitors bought with ads' },
+    'traffic.spike':      { base: 1,    unit: 'x',          desc: 'Multiplier on all traffic (events)' },
+    // Capacity and per-visitor cost per resource. Served visitors/s = capacity / per-visitor cost.
+    'capacity.bandwidth': { base: 3,    unit: 'MB/s',       desc: 'Data the hosting plan can push' },
+    'perVisitor.bandwidth':{ base: 1,   unit: 'MB',         desc: 'Data each visitor downloads' },
+    'capacity.compute':   { base: 20,   unit: 'req/s',      desc: 'Requests the server can handle' },
+    'perVisitor.compute': { base: 2,    unit: 'req',        desc: 'Requests each visitor makes' },
+    'capacity.storage':   { base: 1,    unit: 'GB',         desc: 'Disk space (fills over time, task-06)' },
+    'storage.perPost':    { base: 0.002,unit: 'GB',         desc: 'Disk each post uses' },
+    'storage.perVisitor': { base: 0.000001, unit: 'GB',     desc: 'Log data each served visitor writes' },
+    'site.up':            { base: 1,    unit: 'x',          desc: '0 while the site is down (events)' },
+    // Money
+    'revenue.perVisitor': { base: 0.10, unit: '$',          desc: 'Banner ad money per served visitor' },
+    // Audience
+    'newsletter.signupRate':{ base: 0.01, unit: 'share',    desc: 'Share of served visitors who subscribe' },
+    'burst.share':        { base: 1,    unit: 'x',          desc: 'Size of social share bursts' },
+    // Health
+    'health.decay':       { base: 0.25, unit: '%/s',        desc: 'Site health lost per second' },
+    'health.capFloor':    { base: 0.4,  unit: 'share',      desc: 'Capacity left at 0% health (before DOWN)' },
+    // Tap modifiers
+    'cooldown.write':     { base: 1,    unit: 'x',          desc: 'Multiplier on the Write a post cooldown' },
+    'auto.write':         { base: 0,    unit: 'taps/s',     desc: 'Posts written automatically' },
+    // Flags
+    'ssl.autoRenew':      { base: 0,    unit: 'flag',       desc: '1 = SSL renews itself (stops the expiry event)' },
   },
 
-  // Tap actions: each is a different lever with its own cooldown and trade-off.
-  actions: [
-    { id: 'write',      name: 'Write a post',     cooldown: 4,  desc: '+permanent search traffic' },
-    { id: 'share',      name: 'Share on social',  cooldown: 25, desc: 'Traffic burst for 20s', duration: 20 },
-    { id: 'newsletter', name: 'Send newsletter',  cooldown: 60, desc: 'Subscribers visit for 30s', duration: 30 },
-    { id: 'maintain',   name: 'Do maintenance',   cooldown: 3,  desc: '+35% site health', restore: 35 },
-    { id: 'ads',        name: 'Paid ads',         cooldown: 0,  desc: 'Toggle: buy visitors', toggle: true, costPerSec: 0.15, visitors: 2 },
-  ],
-
-  // Levelled upgrades: cost = baseCost * growth^level
   upgrades: [
-    { id: 'bandwidth', name: 'Bandwidth plan',        baseCost: 5,   growth: 1.15, effect: 'bandwidth', amount: 2,    unit: '+2 visitors/s capacity' },
-    { id: 'seo',       name: 'SEO tweaks',            baseCost: 15,  growth: 1.18, effect: 'seo',       amount: 0.25, unit: '+25% search traffic' },
-    { id: 'adlayout',  name: 'Better ad placement',   baseCost: 25,  growth: 1.2,  effect: 'revenue',   amount: 0.2,  unit: '+20% $ per visitor' },
-    { id: 'signup',    name: 'Newsletter signup form',baseCost: 20,  growth: 1.2,  effect: 'signup',    amount: 0.5,  unit: '+50% signups' },
-    { id: 'social',    name: 'Social media presence', baseCost: 30,  growth: 1.2,  effect: 'social',    amount: 0.5,  unit: '+50% share bursts' },
-    { id: 'adtarget',  name: 'Ad targeting',          baseCost: 30,  growth: 1.2,  effect: 'adEff',     amount: 0.5,  unit: '+50% visitors per ad $' },
-    { id: 'autoupdate',name: 'Auto-updates',          baseCost: 40,  growth: 1.35, effect: 'decay',     amount: 0.2,  unit: '-20% health decay', max: 4 },
-    { id: 'writer',    name: 'Freelance writer',      baseCost: 100, growth: 1.25, effect: 'writer',    amount: 1,    unit: 'Writes a post every 30s (each level)' },
+    // --- Tap actions and sliders: the levers on the action bar ---
+    { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a post', desc: '+permanent search traffic',
+      cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
+    { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',
+      cooldown: 25, onTap: [{ op: 'burst', duration: 20, min: 3, perOrganic: 2, scaleStat: 'burst.share' }] },
+    { id: 'newsletter', kind: 'tap', era: 1, cat: 'growth', name: 'Send newsletter', desc: 'Subscribers visit for 30s',
+      cooldown: 60, onTap: [{ op: 'burst', duration: 30, perSubscriber: 0.1, needs: { subscribers: 1 },
+                              needsMsg: 'No subscribers yet. Get visitors first.' }] },
+    { id: 'maintain', kind: 'tap', era: 1, cat: 'reliability', name: 'Do maintenance', desc: '+35% site health',
+      cooldown: 3, onTap: [{ op: 'gain', target: 'health', value: 35, max: 100 }] },
+    { id: 'ads', kind: 'slider', era: 1, cat: 'growth', name: 'Paid ads', desc: 'Toggle: buy visitors',
+      min: 0, max: 1, step: 1, costPerSec: 0.15, effects: [{ stat: 'traffic.paid', op: 'add', value: 2 }] },
+
+    // --- Network ---
+    { id: 'bandwidth', kind: 'levelled', era: 1, cat: 'network', name: 'Bandwidth plan', desc: '+2 MB/s bandwidth',
+      baseCost: 5, growth: 1.15, upkeep: 0.01, effects: [{ stat: 'capacity.bandwidth', op: 'add', value: 2 }] },
+    { id: 'gzip', kind: 'levelled', era: 1, cat: 'network', name: 'Gzip and minify', desc: '-12% data per visitor',
+      baseCost: 30, growth: 1.5, maxLevel: 3, upkeep: 0, effects: [{ stat: 'perVisitor.bandwidth', op: 'pct', value: -0.12 }] },
+
+    // --- Compute ---
+    { id: 'hosting', kind: 'levelled', era: 1, cat: 'compute', name: 'Hosting plan', baseName: 'GoGrandad Shared Basic',
+      tiers: [
+        { name: 'GoGrandad Shared Plus',     era: 1, cost: 60,    upkeep: 0.02, desc: '+20 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 20 }] },
+        { name: 'GoGrandad Shared Business', era: 1, cost: 400,   upkeep: 0.08, desc: '+60 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 60 }] },
+        { name: 'VPS',                       era: 2, cost: 1e4,   upkeep: 2,    desc: '+400 req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 400 }] },
+        { name: 'Dedicated server',          era: 3, cost: 1e7,   upkeep: 2000, desc: '+4K req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 4000 }] },
+        { name: 'Bare metal',                era: 4, cost: 1e10,  upkeep: 2e6,  desc: '+40K req/s',
+          effects: [{ stat: 'capacity.compute', op: 'add', value: 40000 }] },
+      ] },
+
+    // --- Data and storage ---
+    { id: 'disk', kind: 'levelled', era: 1, cat: 'data', name: 'Disk space', desc: '+1 GB storage', planned: 'task-06',
+      baseCost: 20, growth: 1.12, upkeep: 0.005, effects: [{ stat: 'capacity.storage', op: 'add', value: 1 }] },
+
+    // --- Code and engineering ---
+    { id: 'refactor', kind: 'levelled', era: 1, cat: 'code', name: 'Refactor code', desc: '-8% requests per visitor',
+      baseCost: 40, growth: 1.15, upkeep: 0, effects: [{ stat: 'perVisitor.compute', op: 'mult', value: 0.92 }] },
+    { id: 'wordpresto', kind: 'oneoff', era: 1, cat: 'code', name: 'WordPresto CMS',
+      desc: 'Posts take half the time, but plugins add +25% requests per visitor',
+      cost: 75, upkeep: 0.01, effects: [
+        { stat: 'cooldown.write', op: 'pct', value: -0.5 },
+        { stat: 'perVisitor.compute', op: 'pct', value: 0.25 },
+      ] },
+
+    // --- Growth and marketing ---
+    { id: 'seo', kind: 'levelled', era: 1, cat: 'growth', name: 'SEO tweaks', desc: '+25% search traffic',
+      baseCost: 15, growth: 1.18, upkeep: 0.005, effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.25 }] },
+    { id: 'adlayout', kind: 'levelled', era: 1, cat: 'growth', name: 'Better ad placement', desc: '+20% $ per visitor',
+      baseCost: 25, growth: 1.2, upkeep: 0, effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }] },
+    { id: 'signup', kind: 'levelled', era: 1, cat: 'growth', name: 'Newsletter signup form', desc: '+50% signups',
+      baseCost: 20, growth: 1.2, upkeep: 0, effects: [{ stat: 'newsletter.signupRate', op: 'pct', value: 0.5 }] },
+    { id: 'social', kind: 'levelled', era: 1, cat: 'growth', name: 'Social media presence', desc: '+50% share bursts',
+      baseCost: 30, growth: 1.2, upkeep: 0.005, effects: [{ stat: 'burst.share', op: 'pct', value: 0.5 }] },
+    { id: 'adtarget', kind: 'levelled', era: 1, cat: 'growth', name: 'Ad targeting', desc: '+50% visitors per ad $',
+      baseCost: 30, growth: 1.2, upkeep: 0, effects: [{ stat: 'traffic.paid', op: 'pct', value: 0.5 }] },
+
+    // --- Reliability and security ---
+    { id: 'ssl', kind: 'levelled', era: 1, cat: 'reliability', name: 'SSL certificate', baseName: 'No SSL',
+      tiers: [
+        { name: 'SSL certificate', cost: 50,  upkeep: 0.005, desc: '+10% search traffic (trust)',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.1 }] },
+        { name: 'Auto-renewing SSL', cost: 150, upkeep: 0.01, desc: 'Never expires',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.1 }, { stat: 'ssl.autoRenew', op: 'add', value: 1 }] },
+      ] },
+    { id: 'autoupdate', kind: 'levelled', era: 1, cat: 'reliability', name: 'Auto-updates', desc: '-20% health decay',
+      baseCost: 40, growth: 1.35, maxLevel: 4, upkeep: 0, effects: [{ stat: 'health.decay', op: 'pct', value: -0.2 }] },
+
+    // --- Team (automation) ---
+    { id: 'writer', kind: 'levelled', era: 1, cat: 'team', name: 'Freelance writer', desc: 'Writes a post every 30s (each level)',
+      baseCost: 100, growth: 1.25, upkeep: 0.02, effects: [{ stat: 'auto.write', op: 'add', value: 1 / 30 }] },
   ],
 
-  // Nine eras (designdoc Module 3). Gates, revenue models and unlocks come with the era system.
+  // Nine eras (designdoc Module 3). advanceWhen = the gate to leave this era (task-11).
   eras: [
-    { id: 1, name: 'Hello World',     business: 'Personal static blog' },
-    { id: 2, name: 'Side Hustle',     business: 'Static site selling e-books' },
-    { id: 3, name: 'Content Empire',  business: 'CMS blog network' },
-    { id: 4, name: 'Online Store',    business: 'Single store selling physical goods' },
-    { id: 5, name: 'Marketplace',     business: 'Booking marketplace with a mobile app' },
-    { id: 6, name: 'SaaS Startup',    business: 'B2B subscription tool' },
-    { id: 7, name: 'Scale-up',        business: 'Growth-stage SaaS' },
-    { id: 8, name: 'Platform',        business: 'Platform hosting other people\'s stores' },
-    { id: 9, name: 'Hyperscale',      business: 'Global infrastructure company' },
+    { id: 1, name: 'Hello World', business: 'Personal static blog on shared hosting', earnsFrom: 'Banner ad views',
+      revenueModel: 'adViews', bottleneck: 'bandwidth', targetTime: 0,
+      advanceWhen: [{ metric: 'earned', gte: 500 }],
+      variants: [
+        { id: 'tech',   name: 'Tech blog',   desc: 'Readers click ads that pay well, but search is crowded',
+          effects: [{ stat: 'revenue.perVisitor', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1 }] },
+        { id: 'food',   name: 'Food blog',   desc: 'Recipes get shared everywhere, ads pay a little less',
+          effects: [{ stat: 'burst.share', op: 'pct', value: 0.3 }, { stat: 'revenue.perVisitor', op: 'pct', value: -0.1 }] },
+        { id: 'travel', name: 'Travel blog', desc: 'Great search traffic, but big photos eat bandwidth',
+          effects: [{ stat: 'traffic.organicMult', op: 'pct', value: 0.2 }, { stat: 'perVisitor.bandwidth', op: 'pct', value: 0.3 }] },
+      ] },
+    { id: 2, name: 'Side Hustle', business: 'Static site selling e-books', earnsFrom: 'Product sales',
+      revenueModel: 'sales', bottleneck: 'compute', targetTime: 20 * 60,
+      advanceWhen: [{ metric: 'sales', gte: 100 }] },
+    { id: 3, name: 'Content Empire', business: 'CMS blog network', earnsFrom: 'Affiliate links and ads',
+      revenueModel: 'affiliate', bottleneck: 'database', targetTime: 2 * 3600,
+      advanceWhen: [{ metric: 'visitorsPerDay', gte: 10000 }] },
+    { id: 4, name: 'Online Store', business: 'Single store selling physical goods', earnsFrom: 'Orders x basket size',
+      revenueModel: 'orders', bottleneck: 'checkoutWrites', targetTime: 86400,
+      advanceWhen: [{ metric: 'revenuePerMonth', gte: 10000 }] },
+    { id: 5, name: 'Marketplace', business: 'Booking marketplace with a mobile app', earnsFrom: 'Commission per booking',
+      revenueModel: 'commission', bottleneck: 'queue', targetTime: 3 * 86400,
+      advanceWhen: [{ metric: 'activeSellers', gte: 1000 }] },
+    { id: 6, name: 'SaaS Startup', business: 'B2B subscription tool', earnsFrom: 'Monthly recurring revenue, minus churn',
+      revenueModel: 'mrr', bottleneck: 'reliability', targetTime: 7 * 86400,
+      advanceWhen: [{ metric: 'mrr', gte: 50000 }] },
+    { id: 7, name: 'Scale-up', business: 'Growth-stage SaaS', earnsFrom: 'MRR, upsells, enterprise deals',
+      revenueModel: 'mrr', bottleneck: 'incidents', targetTime: 14 * 86400,
+      advanceWhen: [{ metric: 'uptime', gte: 0.999, for: 7 * 86400 }, { metric: 'mrr', gte: 500000 }] },
+    { id: 8, name: 'Platform', business: 'Platform hosting other people\'s stores', earnsFrom: 'Platform fees + a cut of merchant sales',
+      revenueModel: 'platformFees', bottleneck: 'consistency', targetTime: 21 * 86400,
+      advanceWhen: [{ metric: 'merchants', gte: 10000 }] },
+    { id: 9, name: 'Hyperscale', business: 'Global infrastructure company', earnsFrom: 'All of the above + selling cloud services',
+      revenueModel: 'cloud', bottleneck: 'power', targetTime: 35 * 86400,
+      advanceWhen: [{ metric: 'valuation', gte: 1e12 }] }, // IPO target: placeholder until prestige is designed
   ],
 
-  // Events (designdoc Module 5). Simple effects for now; the full event engine comes later.
-  //   traffic:  extra visitors/s as a multiple of current organic traffic, for `duration` seconds
-  //   health:   change to site health %
-  //   money:    change to cash
+  // Events (designdoc Module 5). Era 1 rows plus SSL expiry, the first three for task-09.
   events: [
-    { id: 'frontpage', name: 'Front-page spike', era: 1, desc: '10x traffic for 2 min', traffic: 10, duration: 120 },
+    { id: 'frontpage', name: 'Front-page spike', era: 1, desc: 'A post hits the front page: 10x to 50x traffic',
+      trigger: { type: 'random', meanInterval: 2 * 3600 },
+      warning: [3, 8], duration: [120, 300],
+      effects: [{ stat: 'traffic.spike', op: 'mult', value: [10, 50] }],
+      preparedBy: ['bandwidth', 'gzip', 'hosting'],
+      responses: [{ id: 'staticMode', name: 'Enable static mode', cooldown: 0, duration: 60,
+                    effects: [{ stat: 'perVisitor.compute', op: 'pct', value: -0.5 }] }] },
+    { id: 'diskfull', name: 'Disk full', era: 1, desc: 'Storage hit 100%: the site is down',
+      trigger: { type: 'threshold', metric: 'storageLoad', gte: 1 },
+      warning: 'meter', duration: null,
+      effects: [{ stat: 'site.up', op: 'mult', value: 0 }],
+      preparedBy: ['disk'],
+      responses: [{ id: 'clearLogs', name: 'Clear logs', cooldown: 30, endsEvent: true }] },
+    { id: 'sslexpiry', name: 'SSL certificate expires', era: 2, desc: 'Visitors see a warning: revenue halves',
+      trigger: { type: 'countdown', every: 6 * 3600 },
+      warning: 600, duration: null,
+      effects: [{ stat: 'revenue.perVisitor', op: 'mult', value: 0.5 }],
+      preparedBy: ['ssl'], preventedBy: [{ stat: 'ssl.autoRenew', gte: 1 }],
+      responses: [{ id: 'renew', name: 'Renew certificate', cost: 20, endsEvent: true }] },
   ],
 };
+
+// Metrics a condition (era gate, event trigger) may name. Ones the sim cannot measure yet read as 0.
+const METRICS = ['earned', 'sales', 'visitorsPerDay', 'revenuePerMonth', 'activeSellers', 'mrr',
+                 'uptime', 'merchants', 'valuation', 'storageLoad'];
+// How long a debug-triggered event lasts when it has no fixed duration (until the event engine adds responses)
+const EVENT_FALLBACK_DURATION = 30;
+
+/** Check CONTENT against the schema above; returns a list of problems (empty = valid). */
+function validateContent(C) {
+  const errs = [];
+  const err = (where, msg) => errs.push(`${where}: ${msg}`);
+  const num = v => typeof v === 'number' && isFinite(v);
+  const isRange = v => Array.isArray(v) && v.length === 2 && num(v[0]) && num(v[1]) && v[0] <= v[1];
+  const eraOk = e => Number.isInteger(e) && C.eras.some(x => x.id === e);
+
+  for (const [k, s] of Object.entries(C.stats)) if (!num(s.base)) err(`stat ${k}`, 'base must be a number');
+
+  const mods = (where, list, allowRange) => {
+    if (!Array.isArray(list)) return err(where, 'effects must be a list');
+    for (const m of list) {
+      if (!C.stats[m.stat]) err(where, `unknown stat '${m.stat}'`);
+      if (!['add', 'pct', 'mult'].includes(m.op)) err(where, `bad op '${m.op}'`);
+      if (!(num(m.value) || (allowRange && isRange(m.value)))) err(where, `bad value for ${m.stat}`);
+    }
+  };
+  const conds = (where, list) => {
+    for (const c of list || []) {
+      if (c.metric ? !METRICS.includes(c.metric) : !C.stats[c.stat]) err(where, `unknown condition target '${c.metric || c.stat}'`);
+      if (!num(c.gte)) err(where, 'condition needs a numeric gte');
+    }
+  };
+
+  const ids = new Set();
+  for (const u of C.upgrades) {
+    const w = `upgrade ${u.id}`;
+    if (!u.id || ids.has(u.id)) err(w, 'missing or duplicate id');
+    ids.add(u.id);
+    if (!u.name) err(w, 'missing name');
+    if (!eraOk(u.era)) err(w, 'era must be an era id');
+    switch (u.kind) {
+      case 'tap':
+        if (!num(u.cooldown) || u.cooldown < 0) err(w, 'cooldown must be >= 0');
+        if (!Array.isArray(u.onTap) || !u.onTap.length) err(w, 'onTap must list ops');
+        for (const op of u.onTap || []) {
+          if (op.op === 'gain') { if (!['posts', 'health'].includes(op.target) || !num(op.value)) err(w, 'bad gain op'); }
+          else if (op.op === 'burst') {
+            if (!num(op.duration)) err(w, 'burst needs a duration');
+            if (op.scaleStat && !C.stats[op.scaleStat]) err(w, `unknown scaleStat '${op.scaleStat}'`);
+          } else err(w, `unknown tap op '${op.op}'`);
+        }
+        break;
+      case 'levelled':
+        if (u.tiers) {
+          if (!u.tiers.length) err(w, 'tiers is empty');
+          u.tiers.forEach((t, i) => {
+            if (!t.name || !num(t.cost) || !num(t.upkeep)) err(`${w} tier ${i + 1}`, 'needs name, cost, upkeep');
+            if (t.era != null && !eraOk(t.era)) err(`${w} tier ${i + 1}`, 'bad era');
+            mods(`${w} tier ${i + 1}`, t.effects);
+          });
+        } else {
+          if (!num(u.baseCost) || u.baseCost <= 0) err(w, 'baseCost must be > 0');
+          if (!num(u.growth) || u.growth <= 1) err(w, 'growth must be > 1');
+          if (!num(u.upkeep)) err(w, 'upkeep must be a number');
+          if (u.maxLevel != null && !(Number.isInteger(u.maxLevel) && u.maxLevel > 0)) err(w, 'maxLevel must be a positive integer');
+          mods(w, u.effects);
+        }
+        break;
+      case 'oneoff':
+        if (!num(u.cost) || !num(u.upkeep)) err(w, 'needs cost and upkeep');
+        mods(w, u.effects);
+        break;
+      case 'slider':
+        if (![u.min, u.max, u.step, u.costPerSec].every(num) || u.step <= 0 || u.max <= u.min) err(w, 'needs min < max, step > 0, costPerSec');
+        mods(w, u.effects);
+        break;
+      default: err(w, `unknown kind '${u.kind}'`);
+    }
+  }
+
+  C.eras.forEach((e, i) => {
+    const w = `era ${e.id}`;
+    if (e.id !== i + 1) err(w, 'eras must be numbered 1, 2, 3... in order');
+    if (!e.name || !e.revenueModel) err(w, 'needs name and revenueModel');
+    if (!Array.isArray(e.advanceWhen) || !e.advanceWhen.length) err(w, 'needs advanceWhen conditions');
+    conds(w, e.advanceWhen);
+    for (const v of e.variants || []) mods(`${w} variant ${v.id}`, v.effects);
+  });
+
+  const evIds = new Set();
+  for (const e of C.events) {
+    const w = `event ${e.id}`;
+    if (!e.id || evIds.has(e.id)) err(w, 'missing or duplicate id');
+    evIds.add(e.id);
+    if (!eraOk(e.era)) err(w, 'era must be an era id');
+    if (!e.trigger || !['random', 'threshold', 'countdown', 'scheduled'].includes(e.trigger.type)) err(w, 'bad trigger type');
+    if (e.trigger && e.trigger.type === 'threshold') conds(w, [e.trigger]);
+    if (!(e.duration === null || num(e.duration) || isRange(e.duration))) err(w, 'duration must be seconds, [min,max] or null');
+    if (!(e.warning === 'meter' || num(e.warning) || isRange(e.warning))) err(w, "warning must be seconds, [min,max] or 'meter'");
+    mods(w, e.effects, true);
+    for (const id of e.preparedBy || []) if (!ids.has(id)) err(w, `preparedBy unknown upgrade '${id}'`);
+    conds(w, e.preventedBy);
+    for (const r of e.responses || []) {
+      if (!r.id || !r.name) err(w, 'response needs id and name');
+      if (r.effects) mods(`${w} response ${r.id}`, r.effects);
+    }
+  }
+  return errs;
+}
 
 // Debug panel options
 const DEBUG = {
@@ -262,6 +538,11 @@ const DEBUG = {
 /* ============================================================
    GAME STATE
    ============================================================ */
+const ROW = Object.fromEntries(CONTENT.upgrades.map(u => [u.id, u]));
+const OWNABLE = CONTENT.upgrades.filter(u => u.kind === 'levelled' || u.kind === 'oneoff');
+const TAPS = CONTENT.upgrades.filter(u => u.kind === 'tap');
+const SLIDERS = CONTENT.upgrades.filter(u => u.kind === 'slider');
+
 function newState() {
   return {
     money: 0,
@@ -269,11 +550,12 @@ function newState() {
     posts: 0,
     subscribers: 0,
     health: 100,
-    adsOn: false,
     boosts: [],   // { source, visitors, remaining }
-    cooldowns: Object.fromEntries(CONTENT.actions.map(a => [a.id, 0])),
-    upgrades: Object.fromEntries(CONTENT.upgrades.map(u => [u.id, 0])),
-    writerTimer: 0,
+    mods: [],     // active timed modifiers (events): { source, name, effects, remaining }
+    cooldowns: Object.fromEntries(TAPS.map(a => [a.id, 0])),
+    autoTimers: Object.fromEntries(TAPS.map(a => [a.id, 0])),
+    upgrades: Object.fromEntries(OWNABLE.map(u => [u.id, 0])),
+    sliders: Object.fromEntries(SLIDERS.map(s => [s.id, s.min])),
     era: 1,
     simTime: 0,
   };
@@ -287,29 +569,77 @@ const Sim = {
   speed: 1,
   last: {},       // snapshot of the most recent tick, for the UI
   messages: [],   // short event log lines for the UI
+  _stats: null,   // cached stat values; cleared whenever something that feeds them changes
 
-  def(id)    { return CONTENT.upgrades.find(u => u.id === id); },
-  action(id) { return CONTENT.actions.find(a => a.id === id); },
-  lvl(id)    { return state.upgrades[id]; },
-  // Sum of (level * amount) over upgrades with this effect
-  bonus(effect) {
-    let b = 0;
-    for (const u of CONTENT.upgrades) if (u.effect === effect) b += state.upgrades[u.id] * u.amount;
-    return b;
-  },
+  def(id)    { return ROW[id]; },
+  action(id) { return ROW[id]; },
+  lvl(id)    { return state.upgrades[id] || 0; },
 
   say(text) { this.messages.push(text); if (this.messages.length > 1) this.messages.shift(); },
 
   era(id) { return CONTENT.eras.find(e => e.id === id); },
   event(id) { return CONTENT.events.find(e => e.id === id); },
 
-  /** Fire an event now. */
+  /* --- stats: base + modifiers from upgrades, sliders and active events --- */
+  dirty() { this._stats = null; },
+
+  buildStats() {
+    const acc = {};
+    const apply = (m, n, linear) => {
+      const a = acc[m.stat] || (acc[m.stat] = { add: 0, pct: 0, mult: 1 });
+      if (m.op === 'add') a.add += m.value * n;
+      else if (m.op === 'pct') a.pct += m.value * n;
+      else if (m.op === 'mult') a.mult *= linear ? 1 + (m.value - 1) * n : Math.pow(m.value, n);
+    };
+    for (const d of OWNABLE) {
+      const n = state.upgrades[d.id];
+      if (!n) continue;
+      if (d.tiers) { const t = d.tiers[Math.min(n, d.tiers.length) - 1]; for (const m of t.effects) apply(m, 1); }
+      else for (const m of d.effects) apply(m, d.kind === 'oneoff' ? 1 : n);
+    }
+    for (const d of SLIDERS) {
+      const s = state.sliders[d.id];
+      if (s) for (const m of d.effects) apply(m, s, true);
+    }
+    for (const mod of state.mods) for (const m of mod.effects) apply(m, 1);
+
+    const out = {};
+    for (const [k, s] of Object.entries(CONTENT.stats)) {
+      const a = acc[k] || { add: 0, pct: 0, mult: 1 };
+      out[k] = (s.base + a.add) * Math.max(0, 1 + a.pct) * a.mult;
+    }
+    return out;
+  },
+
+  stat(key) {
+    if (!this._stats) this._stats = this.buildStats();
+    return this._stats[key];
+  },
+
+  /** Run fn() as if slider `id` were set to v (for previews in the UI). */
+  withSlider(id, v, fn) {
+    const old = state.sliders[id];
+    state.sliders[id] = v; this.dirty();
+    try { return fn(); } finally { state.sliders[id] = old; this.dirty(); }
+  },
+
+  /* --- conditions (era gates, event prevention) --- */
+  metric(name) {
+    if (name === 'earned') return state.totalEarned;
+    return 0; // not measured yet: later tasks add sales, MRR, uptime...
+  },
+  meets(c) { return (c.metric ? this.metric(c.metric) : this.stat(c.stat)) >= c.gte; },
+
+  /** Fire an event now (debug panel; the event engine with triggers and responses is task-09). */
   triggerEvent(id) {
     const e = this.event(id);
     if (!e) return false;
-    if (e.traffic) state.boosts.push({ source: 'event:' + e.id, visitors: this.organic() * e.traffic, remaining: e.duration || 60 });
-    if (e.health) state.health = Math.min(100, Math.max(0, state.health + e.health));
-    if (e.money) state.money += e.money;
+    if (e.preventedBy && e.preventedBy.every(c => this.meets(c))) { this.say(`${e.name}: prevented`); return true; }
+    const roll = v => Array.isArray(v) ? v[0] + Math.random() * (v[1] - v[0]) : v;
+    const effects = e.effects.map(m => ({ stat: m.stat, op: m.op, value: roll(m.value) }));
+    const remaining = e.duration == null ? EVENT_FALLBACK_DURATION : roll(e.duration);
+    state.mods.push({ source: 'event:' + e.id, name: e.name, effects, remaining });
+    this.dirty();
     this.say(`Event: ${e.name}${e.desc ? ' (' + e.desc + ')' : ''}`);
     return true;
   },
@@ -322,98 +652,147 @@ const Sim = {
     return true;
   },
 
-  upgradeCost(id) { const d = this.def(id); return d.baseCost * Math.pow(d.growth, state.upgrades[id]); },
-  maxed(id) { const d = this.def(id); return d.max != null && state.upgrades[id] >= d.max; },
+  /* --- buying --- */
+  maxLevel(d) { return d.kind === 'oneoff' ? 1 : d.tiers ? d.tiers.length : (d.maxLevel ?? Infinity); },
+  nextTier(d) { return d.tiers ? d.tiers[this.lvl(d.id)] : null; },
+  /** Era the next level needs, if it is above the current era. */
+  lockedUntil(d) {
+    const t = this.nextTier(d);
+    return t && t.era && t.era > state.era ? t.era : null;
+  },
+  upgradeCost(id) {
+    const d = this.def(id), n = this.lvl(id);
+    if (d.kind === 'oneoff') return d.cost;
+    if (d.tiers) return d.tiers[n] ? d.tiers[n].cost : Infinity;
+    return d.baseCost * Math.pow(d.growth, n);
+  },
+  maxed(id) { const d = this.def(id); return this.lvl(id) >= this.maxLevel(d); },
+  /** Shown in the current era (not from a later era, not waiting on a later task). */
+  available(d) { return d.era <= state.era && !d.planned; },
 
   buy(id) {
-    if (this.maxed(id)) return false;
+    const d = this.def(id);
+    if (!d || !this.available(d) || this.maxed(id) || this.lockedUntil(d)) return false;
     const cost = this.upgradeCost(id);
     if (state.money < cost) return false;
     state.money -= cost;
     state.upgrades[id] += 1;
+    this.dirty();
     return true;
   },
 
   /* --- derived numbers --- */
-  organic()   { const b = CONTENT.base; return (b.organic + state.posts * b.perPost) * (1 + this.bonus('seo')); },
-  capacity()  { return (CONTENT.base.bandwidth + this.bonus('bandwidth')) * (0.4 + 0.6 * state.health / 100); },
-  revenuePerVisitor() { return CONTENT.base.revenuePerVisitor * (1 + this.bonus('revenue')); },
-  adVisitors() { return this.action('ads').visitors * (1 + this.bonus('adEff')); },
-  shareBurst() { return Math.max(3, this.organic() * 2) * (1 + this.bonus('social')); },
-  newsletterBurst() { return state.subscribers * 0.1; },
+  organic() {
+    return (this.stat('traffic.searchBase') + state.posts * this.stat('traffic.perPost')) * this.stat('traffic.organicMult');
+  },
+  /** Visitors/s each resource can serve, after health and outages. */
+  capacityBy() {
+    const f = (this.stat('health.capFloor') + (1 - this.stat('health.capFloor')) * state.health / 100) * this.stat('site.up');
+    return {
+      bandwidth: this.stat('capacity.bandwidth') / this.stat('perVisitor.bandwidth') * f,
+      compute:   this.stat('capacity.compute') / this.stat('perVisitor.compute') * f,
+    };
+  },
+  capacity() { return Math.min(...Object.values(this.capacityBy())); },
+  revenuePerVisitor() { return this.stat('revenue.perVisitor'); },
+  sliderCost(d) { return d.costPerSec * (state.sliders[d.id] || 0); },
+  burstSize(op) {
+    let v = Math.max(op.min || 0, this.organic() * (op.perOrganic || 0)) + state.subscribers * (op.perSubscriber || 0);
+    if (op.scaleStat) v *= this.stat(op.scaleStat);
+    return v;
+  },
+  cooldownOf(a) { return a.cooldown * (CONTENT.stats['cooldown.' + a.id] ? this.stat('cooldown.' + a.id) : 1); },
 
   /* --- actions --- */
   ready(id) { return state.cooldowns[id] <= 0; },
 
   doAction(id) {
     const a = this.action(id);
-    if (a.toggle) {
-      state.adsOn = !state.adsOn;
+    if (!a || !this.available(a)) return false;
+    if (a.kind === 'slider') {
+      const v = state.sliders[id];
+      state.sliders[id] = v + a.step > a.max + 1e-9 ? a.min : v + a.step;
+      this.dirty();
       return true;
     }
     if (!this.ready(id)) return false;
-    switch (id) {
-      case 'write':
-        state.posts += 1;
-        break;
-      case 'share': {
-        const v = this.shareBurst();
-        state.boosts.push({ source: 'share', visitors: v, remaining: a.duration });
-        this.say(`Shared! +${fmtNum(v)} visitors/s for ${a.duration}s`);
-        break;
+    if (!this.applyTap(a, false)) return false;
+    state.cooldowns[id] = this.cooldownOf(a);
+    return true;
+  },
+
+  /** Run a tap's ops. auto = done by staff (quiet, no cooldown). */
+  applyTap(a, auto) {
+    for (const op of a.onTap) {
+      if (op.needs && op.needs.subscribers && state.subscribers < op.needs.subscribers) {
+        if (!auto && op.needsMsg) this.say(op.needsMsg);
+        return false;
       }
-      case 'newsletter': {
-        if (state.subscribers < 1) { this.say('No subscribers yet. Get visitors first.'); return false; }
-        const v = this.newsletterBurst();
-        state.boosts.push({ source: 'newsletter', visitors: v, remaining: a.duration });
-        this.say(`Newsletter sent to ${fmtNum(state.subscribers)} subs: +${fmtNum(v)} visitors/s`);
-        break;
-      }
-      case 'maintain':
-        state.health = Math.min(100, state.health + a.restore);
-        break;
     }
-    state.cooldowns[id] = a.cooldown;
+    for (const op of a.onTap) {
+      if (op.op === 'gain') {
+        state[op.target] = Math.min(op.max ?? Infinity, state[op.target] + op.value);
+      } else if (op.op === 'burst') {
+        const v = this.burstSize(op);
+        state.boosts.push({ source: a.id, visitors: v, remaining: op.duration });
+        if (!auto) this.say(`${a.name}: +${fmtNum(v)} visitors/s for ${op.duration}s`);
+      }
+    }
     return true;
   },
 
   /** Advance the simulation by exactly one fixed tick. */
   tick() {
     const dt = TICK_DT;
-    const ads = this.action('ads');
+    // Stats only change with upgrades, sliders and timed modifiers; those paths call dirty()
 
-    // Cooldowns and boosts
+    // Cooldowns, boosts and timed modifiers
     for (const id in state.cooldowns) state.cooldowns[id] = Math.max(0, state.cooldowns[id] - dt);
     for (const b of state.boosts) b.remaining -= dt;
     state.boosts = state.boosts.filter(b => b.remaining > 0);
-
-    // Hired writer
-    const writers = this.lvl('writer');
-    if (writers > 0) {
-      state.writerTimer += dt * writers;
-      while (state.writerTimer >= 30) { state.writerTimer -= 30; state.posts += 1; }
+    if (state.mods.length) {
+      for (const m of state.mods) m.remaining -= dt;
+      const over = state.mods.filter(m => m.remaining <= 0);
+      if (over.length) {
+        state.mods = state.mods.filter(m => m.remaining > 0);
+        for (const m of over) this.say(`${m.name} is over`);
+        this.dirty();
+      }
     }
 
-    // Paid ads: switch off automatically when broke
-    let adSpend = 0;
-    if (state.adsOn) {
-      adSpend = ads.costPerSec * dt;
-      if (state.money < adSpend) { state.adsOn = false; adSpend = 0; this.say('Out of cash, ads paused'); }
+    // Staff doing taps automatically (stat 'auto.<tap id>' = taps per second)
+    for (const a of TAPS) {
+      const rate = CONTENT.stats['auto.' + a.id] ? this.stat('auto.' + a.id) : 0;
+      if (rate <= 0) continue;
+      state.autoTimers[a.id] = (state.autoTimers[a.id] || 0) + rate * dt;
+      while (state.autoTimers[a.id] >= 1) { state.autoTimers[a.id] -= 1; this.applyTap(a, true); }
+    }
+
+    // Sliders cost money every second; switch off when broke
+    let sliderSpend = 0;
+    for (const d of SLIDERS) {
+      const cost = this.sliderCost(d) * dt;
+      if (!cost) continue;
+      if (state.money < sliderSpend + cost) { state.sliders[d.id] = d.min; this.dirty(); this.say(`Out of cash, ${d.name.toLowerCase()} paused`); }
+      else sliderSpend += cost;
     }
 
     // Demand
     const organic = this.organic();
     const boost = state.boosts.reduce((s, b) => s + b.visitors, 0);
-    const paid = state.adsOn ? this.adVisitors() : 0;
-    const demand = organic + boost + paid;
+    const paid = this.stat('traffic.paid');
+    const demand = (organic + boost + paid) * this.stat('traffic.spike');
 
     // Health decays; at 0 the site is down
     const prevHealth = state.health;
-    state.health = Math.max(0, state.health - CONTENT.base.healthDecay * (1 - this.bonus('decay')) * dt);
+    state.health = Math.max(0, state.health - this.stat('health.decay') * dt);
     if (prevHealth > 0 && state.health === 0) this.say('Site is DOWN! Do maintenance!');
 
-    // Capacity and bottleneck
-    const cap = state.health > 0 ? this.capacity() : 0;
+    // Capacity and bottleneck: the resource that serves the fewest visitors/s
+    const caps = this.capacityBy();
+    let bottleneck = null, cap = Infinity;
+    for (const r in caps) if (caps[r] < cap) { cap = caps[r]; bottleneck = r; }
+    if (state.health <= 0) cap = 0;
     const load = cap > 0 ? demand / cap : Infinity;
     // Slow above 70% load: some visitors bounce
     const bounce = load <= 0.7 ? 0 : Math.min(0.3, (Math.min(load, 1) - 0.7));
@@ -422,15 +801,15 @@ const Sim = {
 
     // Revenue and newsletter growth
     const revenue = served * this.revenuePerVisitor();
-    state.subscribers += served * CONTENT.base.signupRate * (1 + this.bonus('signup')) * dt;
+    state.subscribers += served * this.stat('newsletter.signupRate') * dt;
 
-    state.money += revenue * dt - adSpend;
+    state.money += revenue * dt - sliderSpend;
     state.totalEarned += revenue * dt;
     state.simTime += dt;
 
     this.last = {
-      demand, served, dropped, cap, load,
-      income: revenue - (state.adsOn ? ads.costPerSec : 0),
+      demand, served, dropped, cap, load, bottleneck,
+      income: revenue - SLIDERS.reduce((s, d) => s + this.sliderCost(d), 0),
     };
   },
 };
@@ -457,9 +836,25 @@ const Save = {
     const s = Object.assign(fresh, saved);
     s.upgrades = Object.assign(newState().upgrades, saved.upgrades);
     s.cooldowns = Object.assign(newState().cooldowns, saved.cooldowns);
-    for (const id in s.upgrades) if (!Sim.def(id)) delete s.upgrades[id]; // removed content
+    s.autoTimers = Object.assign(newState().autoTimers, saved.autoTimers);
+    s.sliders = Object.assign(newState().sliders, saved.sliders);
+    // Saves from before the content schema (v0.4): ads toggle and writer timer had their own fields
+    if ('adsOn' in saved) { if (saved.adsOn && 'ads' in s.sliders) s.sliders.ads = 1; delete s.adsOn; }
+    if ('writerTimer' in saved) { s.autoTimers.write = saved.writerTimer || 0; delete s.writerTimer; }
+    // Drop removed content
+    for (const id in s.upgrades) {
+      const d = Sim.def(id);
+      if (!d || !OWNABLE.includes(d)) delete s.upgrades[id];
+      else s.upgrades[id] = Math.min(s.upgrades[id], Sim.maxLevel(d));
+    }
+    for (const id in s.sliders) if (!ROW[id] || ROW[id].kind !== 'slider') delete s.sliders[id];
+    for (const id in s.cooldowns) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.cooldowns[id];
+    for (const id in s.autoTimers) if (!ROW[id] || ROW[id].kind !== 'tap') delete s.autoTimers[id];
     if (!Sim.era(s.era)) s.era = 1;
     if (!Array.isArray(s.boosts)) s.boosts = [];
+    if (!Array.isArray(s.mods)) s.mods = [];
+    s.mods = s.mods.filter(m => Array.isArray(m.effects) && m.effects.every(e => CONTENT.stats[e.stat]));
+    Sim.dirty();
     return s;
   },
 
@@ -530,6 +925,7 @@ const Save = {
   reset() {
     try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ }
     state = newState();
+    Sim.dirty();
     Sim.messages = [];
     this.save();
   },
@@ -593,16 +989,34 @@ function fmtMoney(n) {
    ============================================================ */
 const $ = id => document.getElementById(id);
 
+const RESOURCE_NAMES = { bandwidth: 'Bandwidth', compute: 'Compute', storage: 'Storage', health: 'Health' };
+
+/** Resources a row's next purchase improves: raises capacity.X, lowers perVisitor.X, slows health decay. */
+function resourcesFixedBy(d) {
+  const t = Sim.nextTier(d);
+  const effects = t ? t.effects : (d.effects || []);
+  const out = new Set();
+  for (const m of effects) {
+    const up = m.op === 'mult' ? m.value > 1 : m.value > 0;
+    const [group, name] = m.stat.split('.');
+    if (group === 'capacity' && up) out.add(name);
+    if (group === 'perVisitor' && !up) out.add(name);
+    if (m.stat === 'health.decay' && !up) out.add('health');
+  }
+  return out;
+}
+
 const UI = {
   el: {},
 
   init() {
-    for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-text', 'load-bar',
+    for (const id of ['money', 'income', 'visitors', 'dropped', 'status', 'subs', 'load-label', 'load-text', 'load-bar',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version']) this.el[id] = $(id);
     this.el.version.textContent = 'v' + VERSION;
 
     this.el.actionBtns = {};
-    for (const a of CONTENT.actions) {
+    for (const a of CONTENT.upgrades) {
+      if (a.kind !== 'tap' && a.kind !== 'slider') continue;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'action';
@@ -615,7 +1029,7 @@ const UI = {
     }
 
     this.el.upgradeRows = {};
-    for (const d of CONTENT.upgrades) {
+    for (const d of OWNABLE) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'upgrade';
@@ -643,14 +1057,15 @@ const UI = {
 
     // Status
     let status = 'Healthy', cls = 'good';
-    if (state.health <= 0) { status = 'DOWN'; cls = 'bad'; }
+    if (state.health <= 0 || Sim.stat('site.up') <= 0) { status = 'DOWN'; cls = 'bad'; }
     else if (L.load > 1) { status = 'Overloaded'; cls = 'bad'; }
     else if (L.load > 0.7 || state.health < 40) { status = 'Slow'; cls = 'warn'; }
     this.el.status.textContent = status;
     this.el.status.className = 'stat-value ' + cls;
 
-    // Meters
+    // Meters: load of the bottleneck resource
     const loadPct = isFinite(L.load) ? L.load * 100 : 100;
+    this.el['load-label'].textContent = `${RESOURCE_NAMES[L.bottleneck] || 'Server'} load`;
     this.el['load-text'].textContent = isFinite(L.load) ? `${Math.round(loadPct)}%  (${fmtNum(L.demand)} / ${fmtNum(L.cap)} per s)` : 'offline';
     this.el['load-bar'].style.width = Math.min(100, loadPct) + '%';
     this.el['load-bar'].style.background = loadPct > 100 ? 'var(--bad)' : loadPct > 70 ? 'var(--warn)' : 'var(--good)';
@@ -660,39 +1075,63 @@ const UI = {
 
     this.el.log.textContent = Sim.messages[Sim.messages.length - 1] || 'Your blog is live. Grow it!';
 
-    // Actions
-    for (const a of CONTENT.actions) {
+    // Actions: taps and sliders
+    for (const a of CONTENT.upgrades) {
       const r = this.el.actionBtns[a.id];
-      if (a.toggle) {
-        r.btn.classList.toggle('on', state.adsOn);
-        r.desc.textContent = state.adsOn
-          ? `ON: -${fmtMoney(a.costPerSec)}/s, +${fmtNum(Sim.adVisitors())} visitors/s`
-          : `OFF: ${fmtMoney(a.costPerSec)}/s for +${fmtNum(Sim.adVisitors())} visitors/s`;
+      if (!r) continue;
+      r.btn.hidden = !Sim.available(a);
+      if (a.kind === 'slider') {
+        const v = state.sliders[a.id];
+        const paidAtMax = Sim.withSlider(a.id, a.max, () => Sim.stat('traffic.paid'));
+        r.btn.classList.toggle('on', v > a.min);
+        r.desc.textContent = v > a.min
+          ? `ON: -${fmtMoney(Sim.sliderCost(a))}/s, +${fmtNum(Sim.stat('traffic.paid'))} visitors/s`
+          : `OFF: ${fmtMoney(a.costPerSec * a.max)}/s for +${fmtNum(paidAtMax)} visitors/s`;
         continue;
       }
       const cd = state.cooldowns[a.id];
-      r.cd.style.width = a.cooldown ? (cd / a.cooldown * 100) + '%' : '0';
+      const full = Sim.cooldownOf(a);
+      r.cd.style.width = full ? Math.min(100, cd / full * 100) + '%' : '0';
       r.btn.disabled = cd > 0;
       r.btn.style.opacity = cd > 0 ? 0.6 : 1;
-      if (a.id === 'maintain') r.btn.classList.toggle('urgent', state.health < 25);
-      if (a.id === 'newsletter') r.desc.textContent = state.subscribers >= 1 ? `+${fmtNum(Sim.newsletterBurst())} visitors/s for 30s` : 'Needs subscribers';
-      if (a.id === 'share') r.desc.textContent = `+${fmtNum(Sim.shareBurst())} visitors/s for 20s`;
+      const burst = a.onTap.find(op => op.op === 'burst');
+      if (a.onTap.some(op => op.op === 'gain' && op.target === 'health')) r.btn.classList.toggle('urgent', state.health < 25);
+      if (burst) {
+        const needs = burst.needs && burst.needs.subscribers && state.subscribers < burst.needs.subscribers;
+        r.desc.textContent = needs ? 'Needs subscribers' : `+${fmtNum(Sim.burstSize(burst))} visitors/s for ${burst.duration}s`;
+      }
     }
 
     // Upgrades; flag the ones that fix the current bottleneck
-    const bottleneck = L.load > 0.9 ? 'bandwidth' : state.health < 40 ? 'decay' : null;
-    for (const d of CONTENT.upgrades) {
+    const bottleneck = L.load > 0.9 ? L.bottleneck : state.health < 40 ? 'health' : null;
+    for (const d of OWNABLE) {
       const r = this.el.upgradeRows[d.id];
+      r.btn.hidden = !Sim.available(d);
+      if (r.btn.hidden) continue;
+      const n = Sim.lvl(d.id), max = Sim.maxLevel(d);
       const maxed = Sim.maxed(d.id);
+      const lockedEra = Sim.lockedUntil(d);
       const cost = Sim.upgradeCost(d.id);
-      r.name.textContent = `${d.name} (Lv ${state.upgrades[d.id]}${d.max ? '/' + d.max : ''})`;
-      const fixes = d.effect === bottleneck;
-      r.effect.innerHTML = '';
-      r.effect.textContent = d.unit;
+      let name, effect;
+      if (d.tiers) {
+        const cur = n ? d.tiers[n - 1].name : (d.baseName || 'None');
+        const next = Sim.nextTier(d);
+        name = `${d.name}: ${cur}`;
+        effect = next ? `Next: ${next.name} (${next.desc})` : 'Top tier';
+      } else if (d.kind === 'oneoff') {
+        name = d.name + (n ? ' ✓' : '');
+        effect = d.desc;
+      } else {
+        name = `${d.name} (Lv ${n}${isFinite(max) ? '/' + max : ''})`;
+        effect = d.desc;
+      }
+      r.name.textContent = name;
+      const fixes = !maxed && !lockedEra && bottleneck != null && resourcesFixedBy(d).has(bottleneck);
+      r.effect.textContent = effect;
       if (fixes) { const t = document.createElement('div'); t.className = 'tag'; t.textContent = 'Fixes your bottleneck'; r.effect.appendChild(t); }
       r.btn.classList.toggle('fixes', fixes);
-      r.cost.textContent = maxed ? 'MAX' : fmtMoney(cost);
-      r.btn.disabled = maxed || state.money < cost;
+      r.cost.textContent = maxed ? (d.kind === 'oneoff' ? 'OWNED' : 'MAX') : lockedEra ? `Era ${lockedEra}` : fmtMoney(cost);
+      r.btn.disabled = maxed || !!lockedEra || state.money < cost;
     }
   },
 };
@@ -813,6 +1252,9 @@ const DebugUI = {
   },
 };
 
+const contentErrors = validateContent(CONTENT);
+if (contentErrors.length) console.error('CONTENT has problems:\n' + contentErrors.join('\n'));
+
 function boot(data) {
   Save.hotSave = data?.save;
   Save.init();
@@ -820,6 +1262,7 @@ function boot(data) {
   SaveUI.init();
   DebugUI.init();
   Sim.tick();
+  if (contentErrors.length) Sim.say(`Content error: ${contentErrors[0]}`);
   Loop.start();
 }
 // On the Claude host, wait for any snapshot carried across a republish before loading
