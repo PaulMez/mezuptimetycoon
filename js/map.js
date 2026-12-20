@@ -20,7 +20,7 @@ const MAP_POOL = 320;           // most dots in flight
 const MAP_COINS = 16;           // most coin pops in flight
 const MAP_DOT = 3.5;            // dot size (CSS px)
 const MAP_TRIP = 2.4;           // seconds for a dot to cross the map at normal load
-const MAP_COLORS = { good: '#3fb950', warn: '#d29922', bad: '#f85149', line: '#2a3440', box: '#1a2129', edge: '#33404d', text: '#e6edf3', muted: '#8b98a5', coin: '#f2cc60' };
+const MAP_COLORS = { good: '#3fb950', warn: '#d29922', bad: '#f85149', line: '#2a3440', pipe: '#2f81f7', grid: '#18202a', box: '#1a2129', boxTop: '#222c37', edge: '#33404d', text: '#e6edf3', muted: '#8b98a5', coin: '#f2cc60' };
 const DOT_SERVED = 0, DOT_SLOW = 1, DOT_DROP = 2;
 const DOT_FILL = [MAP_COLORS.good, MAP_COLORS.warn, MAP_COLORS.bad];
 
@@ -230,12 +230,22 @@ const TrafficMap = {
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     c.fillStyle = '#0f1419';
     c.fillRect(0, 0, this.w, this.h);
+    // Abstract style (designdoc Module 7, chosen 2026-12-21): a faint dot grid under a soft vignette, like a network diagram
+    c.fillStyle = MAP_COLORS.grid;
+    for (let gx = 12; gx < this.w; gx += 16) for (let gy = 12; gy < this.h; gy += 16) c.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5);
+    const vg = c.createRadialGradient(this.w / 2, this.h / 2, Math.min(this.w, this.h) * 0.3, this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.75);
+    vg.addColorStop(0, 'rgba(15,20,25,0)'); vg.addColorStop(1, 'rgba(8,11,14,0.7)');
+    c.fillStyle = vg; c.fillRect(0, 0, this.w, this.h);
 
     // Pipes: every route, plus the logs line from the servers to the disk
-    c.strokeStyle = MAP_COLORS.line; c.lineWidth = 1.5; c.lineJoin = 'round';
+    c.lineJoin = 'round'; c.lineCap = 'round';
     c.beginPath();
     for (const r of lay.routes) { c.moveTo(r.pts[0][0], r.pts[0][1]); for (let i = 1; i < r.pts.length; i++) c.lineTo(r.pts[i][0], r.pts[i][1]); }
-    c.stroke();
+    c.strokeStyle = L.down ? MAP_COLORS.bad : MAP_COLORS.pipe;
+    c.globalAlpha = 0.12; c.lineWidth = 7; c.stroke();   // glow
+    c.globalAlpha = 0.3; c.lineWidth = 3; c.stroke();
+    c.globalAlpha = 1; c.strokeStyle = MAP_COLORS.line; c.lineWidth = 1.5; c.stroke(); // core
+    c.strokeStyle = MAP_COLORS.line; c.lineWidth = 1.5;
     if (R.disk) {
       c.setLineDash([3, 4]);
       c.beginPath();
@@ -246,8 +256,11 @@ const TrafficMap = {
     }
 
     const box = (x, y, w, h, load, opts = {}) => {
-      c.fillStyle = MAP_COLORS.box;
-      this.round(c, x, y, w, h, Math.min(8, h / 3)); c.fill();
+      const g = c.createLinearGradient(0, y, 0, y + h);
+      g.addColorStop(0, MAP_COLORS.boxTop); g.addColorStop(1, MAP_COLORS.box);
+      c.save(); c.shadowColor = 'rgba(0,0,0,0.55)'; c.shadowBlur = 8; c.shadowOffsetY = 2;
+      c.fillStyle = g; this.round(c, x, y, w, h, Math.min(8, h / 3)); c.fill();
+      c.restore();
       if (load != null && load > 0) { // load fills the box from the bottom
         const f = Math.min(1, isFinite(load) ? load : 1);
         c.save(); this.round(c, x, y, w, h, Math.min(8, h / 3)); c.clip();
@@ -259,6 +272,11 @@ const TrafficMap = {
       if (opts.dash) c.setLineDash([3, 3]);
       this.round(c, x + 0.5, y + 0.5, w - 1, h - 1, Math.min(8, h / 3)); c.stroke();
       c.setLineDash([]);
+      if (load != null && h >= 20) { // status strip along the top edge: green, amber or red by load
+        c.save(); this.round(c, x, y, w, h, Math.min(8, h / 3)); c.clip();
+        c.fillStyle = this.loadColor(load); c.globalAlpha = 0.9; c.fillRect(x, y, w, 2);
+        c.restore();
+      }
     };
     c.textAlign = 'center'; c.textBaseline = 'middle';
     const fit = (text, size, maxW, weight = '') => {
@@ -439,18 +457,23 @@ const TrafficMap = {
         c.globalAlpha = 1;
       }
     }
-    const s = MAP_DOT, hs = s / 2;
+    // Dots: a soft halo then a round core, one path per colour and layer
+    const s = MAP_DOT, TAU = Math.PI * 2;
     for (let k = 0; k < 3; k++) {
       c.fillStyle = DOT_FILL[k];
-      c.beginPath();
-      for (let i = 0; i < this.live; i++) {
-        const dot = this.dots[i];
-        if (dot.kind !== k) continue;
-        if (dot.dieT > 0) { const z = s * (1 - dot.dieT / 0.6); c.rect(dot.x - z / 2, dot.y - z / 2 + dot.dieT * 14, z, z); }
-        else c.rect(dot.x - hs, dot.y - hs, s, s);
+      for (const [scale, alpha] of [[1.1, 0.22], [0.5, 1]]) {
+        c.globalAlpha = alpha;
+        c.beginPath();
+        for (let i = 0; i < this.live; i++) {
+          const dot = this.dots[i];
+          if (dot.kind !== k) continue;
+          const z = (dot.dieT > 0 ? s * (1 - dot.dieT / 0.6) : s) * scale, y = dot.y + dot.dieT * 14;
+          c.moveTo(dot.x + z, y); c.arc(dot.x, y, z, 0, TAU);
+        }
+        c.fill();
       }
-      c.fill();
     }
+    c.globalAlpha = 1;
     if (this.coinLive) {
       c.fillStyle = MAP_COLORS.coin;
       for (let i = this.coinLive - 1; i >= 0; i--) {
@@ -479,6 +502,7 @@ const TrafficMap = {
     }
     if (!best || bestD > 28) return;
     this.tapped = { id: best.id, t: 0.6 };
+    Feel.tapped(true);
     UI.openUpgrades(best);
   },
 };

@@ -20,6 +20,7 @@ js/startup.js     Startup, SetupUI, SaveUI
 js/founder.js     FounderUI: prestige, the Founder Experience perk shop (task-20)
 js/away.js        AwayUI: the 'while you were away' summary
 js/debug.js       hidden debug panel
+js/feel.js        Feel: synthesised sounds, haptics, crash alarm (footer toggle)
 js/main.js        boot()
 tools/engine.js       Node: loads the sim engine headlessly (not deployed)
 tools/balance-bot.js  Node: headless balancing bot (not deployed)

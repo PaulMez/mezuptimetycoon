@@ -178,6 +178,9 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 
 /* --- actions (thumb zone) --- */
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 14px 4px; background: var(--bg); border-top: 1px solid var(--panel-2); }
+/* late eras have a dozen-plus levers: the bar scrolls past 40% of the screen so the map and cards stay visible (task-16) */
+.actions { max-height: 40vh; max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.actions::-webkit-scrollbar { display: none; }
 .action {
   position: relative; overflow: hidden;
   min-height: 64px; padding: 8px 10px;
@@ -258,3 +261,18 @@ dialog .row { display: flex; gap: 8px; }
 .perk-buy { min-width: 72px; min-height: 40px; padding: 0 10px; border: 1px solid var(--info); border-radius: 10px; background: none; color: var(--info); font-weight: 600; }
 #founder-go { border-color: var(--info); background: var(--info); color: var(--bg); }
 .perk-buy:disabled { opacity: .5; }
+
+/* --- feel (js/feel.js): press and purchase feedback for the abstract style --- */
+.upgrade, .host-btns button, .tab, .foot-btn, .wide { transition: transform .08s ease-out, background-color .15s, border-color .15s; }
+.upgrade:not(:disabled):active, .host-btns button:not(:disabled):active, .wide:not(:disabled):active { transform: scale(.98); }
+.pop { animation: pop .45s ease-out; }
+@keyframes pop {
+  0%   { box-shadow: 0 0 0 0 rgba(88,166,255,.55); border-color: var(--info); }
+  100% { box-shadow: 0 0 0 10px rgba(88,166,255,0); }
+}
+.action.pop { animation: pop .45s ease-out; }
+.action.urgent.pop { animation: pop .45s ease-out, pulse 1s infinite .45s; }
+@media (prefers-reduced-motion: reduce) {
+  .pop, .action.pop { animation: none; }
+  .upgrade:not(:disabled):active, .action:active:not(:disabled), .host-btns button:not(:disabled):active, .wide:not(:disabled):active { transform: none; }
+}

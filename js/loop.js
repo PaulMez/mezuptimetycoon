@@ -16,6 +16,7 @@ const Loop = {
     if (ticks === MAX_TICKS_PER_FRAME) this.acc = 0;
     UI.render();
     TrafficMap.frame(elapsed);
+    Feel.frame();
     requestAnimationFrame(t => this.frame(t));
   },
 };

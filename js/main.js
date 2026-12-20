@@ -16,6 +16,7 @@ function boot(data) {
   SetupUI.init();
   FounderUI.init();
   AwayUI.init();
+  Feel.init();
   UI.applyStartup();
   Sim.tick();
   SetupUI.check();
