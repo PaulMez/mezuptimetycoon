@@ -302,3 +302,282 @@ tasks:
     dependencies: []
     created_date: 2026-12-20
     recurring: false
+  - id: task-24
+    name: "Declutter the action grid so the traffic map stays visible"
+    description: "By era 6 the 16 tap actions (kind 'tap' and 'slider' in js/content.js, rendered by js/ui.js) cover the traffic map; retire or collapse actions from old eras or ones a hire automates, move settings (pricing, plans, cache slider, paid ads) to a Business panel, and show about 6 cooldown actions at a time with a 'More' toggle. Keep the map (js/map.js) at 35-40% of screen height in every era (improvements.md 2.1)."
+    status: ready
+    size: large
+    priority: high
+    dependencies: [task-22, task-13]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-25
+    name: "Start screen: launch works without typing a name"
+    description: "In js/startup.js the name field shows 'Byte Bakery' as a placeholder, but Launch fails with 'Give your startup a name'; pre-fill a random name and domain on first load (or treat the placeholder as the default) so one tap starts the game (improvements.md 2.2)."
+    status: ready
+    size: small
+    priority: high
+    dependencies: [task-07]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-26
+    name: "Always-visible next-goal line with ETA under the status bar"
+    description: "Add one line under the status bar, e.g. 'Next: Side Hustle, $412 / $900 · ~6 min', using the gate rows from Sim.gate() / Sim.goalRows() that UI.renderEra in js/ui.js already uses, plus an ETA at the current rate (improvements.md 2.3)."
+    status: ready
+    size: small
+    priority: high
+    dependencies: [task-11]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-27
+    name: "Affordable-buy badges, loud 'fixes bottleneck' card and Buy best"
+    description: "Add a dot on tabs (UPGRADE_TABS in js/ui.js) that hold an affordable upgrade, sort the card that fixes the current bottleneck to the top with a coloured border (Effects.preview already computes fixes), and add a long-press 'Buy best' action (improvements.md 2.4)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-28
+    name: "Income sparkline next to $/s"
+    description: "Draw a small 30-second sparkline of net $/s beside the cash figure in the status bar (js/ui.js, css/), so players can see growth slope at a glance (improvements.md 2.5)."
+    status: ready
+    size: small
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-29
+    name: "Header shows only stats that drive the current era's gate"
+    description: "The header line ('0 sellers · 0 customers · MRR · rep') and resource pills grow every era; show only the stats used by the current era's gate and move the rest to a Stats view (js/ui.js, index.html) (improvements.md 2.6)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-30
+    name: "Bottleneck as main actor: tap node to fix, celebrate when it moves"
+    description: "Make the bottleneck node pulse clearly on the map (js/map.js), open the upgrades that raise that resource (sorted by impact) when the node is tapped, and show a short celebration with sound (js/feel.js) when the bottleneck moves to a different resource (improvements.md 3.1)."
+    status: ready
+    size: medium
+    priority: high
+    dependencies: [task-15]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-31
+    name: "Fill the first minute with purchases and a safe scripted spike"
+    description: "At launch the player has about $0 and the first upgrade costs $5, so the first minute is empty; tune starting cash/first costs in js/content.js so there are 3-4 buys in 60s, and add a one-off scripted friendly traffic spike at about 20s that teaches events (js/events.js). Check eras 1-2 still hit target times with tools/balance-bot.js (improvements.md 3.2)."
+    status: ready
+    size: small
+    priority: high
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-32
+    name: "Show money lost to dropped traffic during spikes"
+    description: "Track revenue lost to dropped visitors in js/sim.js and show a running '$ lost to drops' counter during waves, plus a recap line when the wave ends ('You turned away $1,240') (improvements.md 3.3)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-33
+    name: "Events with trade-off choices"
+    description: "Add choice responses to events in js/content.js / js/events.js, e.g. bot flood: block range (lose 5% real users) vs rate-limit (costs compute); investor offer: cash now for a revenue share; big customer feature request: MRR boost plus tech debt (improvements.md 3.4)."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-09]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-34
+    name: "Visible tech debt meter tied to bad deploys"
+    description: "state.techDebt already exists (techDebt.* stats in js/content.js, reset by Refactor code); show it as a meter near site health and make it raise the bad-deploy event odds (improvements.md 3.5)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-35
+    name: "Distinct sounds and haptics for milestones"
+    description: "Add separate synth sounds and vibrate patterns in js/feel.js for era advance, x2 level milestones (10/25/50/100), bottleneck moved, and a wave survived with no drops (improvements.md 3.6)."
+    status: ready
+    size: small
+    priority: low
+    dependencies: [task-16]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-36
+    name: "Collect & plan screen after time away"
+    description: "After the away summary (js/away.js), show a 'Collect & plan' screen listing 1-3 do-this-now items: fix the crash, spend the cash backlog on the best buy, and prepare for the next forecast wave (improvements.md 4.1)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: [task-10]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-37
+    name: "Schedule a timed marketing push to come back for"
+    description: "Add an action that schedules a marketing push for a chosen time; it pays out more if the player is online to respond when it lands, giving an appointment to return to (js/content.js, js/events.js) (improvements.md 4.1)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-38
+    name: "Write the away summary as a news feed"
+    description: "Rewrite the 'while you were away' summary (js/away.js) as a timestamped feed in the startup's name, e.g. '02:14: Cloud Nine Notes hit the front page of HackerNoose. 03:40: Disk filled up, site down 38 min.' (improvements.md 4.2)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: [task-10]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-39
+    name: "Daily goals"
+    description: "Add three small daily objectives (e.g. survive a spike with no drops, 99.5% uptime for an hour, make a first hire), defined as data in js/content.js and saved in state, rewarding FX fragments or a temporary multiplier (improvements.md 4.3)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-40
+    name: "Show the offline cap and point to its upgrades"
+    description: "When time away exceeds stat offline.cap, the away summary (js/away.js) should say 'Simulated up to 4h; you were away 9h' and link to the upgrades that extend the cap (improvements.md 4.4)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-41
+    name: "Founder perk tree"
+    description: "Replace the four flat perks in CONTENT.founder.perks (js/content.js, js/founder.js) with a 15-25 node tree in branches (Engineer, Growth, Operator, Dealmaker), including perks that start a run with staff already hired (improvements.md 5.1)."
+    status: ready
+    size: large
+    priority: medium
+    dependencies: [task-20]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-42
+    name: "Challenge runs after the first IPO"
+    description: "Unlock optional challenge runs after the first IPO (e.g. 'No cloud', 'Single provider', 'Bootstrapped: no paid ads'), each giving a unique perk when completed (js/founder.js, js/content.js) (improvements.md 5.1)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: [task-20]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-43
+    name: "Business variants for eras 2 to 9"
+    description: "Era 1 has three niches (variants in js/content.js); add 2-3 variants per later era (e.g. era 2 e-books / t-shirts / consulting), each shifting traffic, conversion and the main bottleneck, picked at era start (improvements.md 5.2, designdoc Module 3)."
+    status: ready
+    size: large
+    priority: low
+    dependencies: [task-19]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-44
+    name: "Achievements with industry in-joke names"
+    description: "Add data-defined achievements in js/content.js (e.g. 'Hug of death survivor', 'us-yeast-1 veteran', 'It's always DNS', 'Five nines') with a list view and a toast on unlock (improvements.md 5.3)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-45
+    name: "Installable web app: manifest and service worker"
+    description: "Add manifest.json, icons and a service worker that caches index.html, css/ and js/ so the game installs to the home screen full-screen and works offline once loaded; check it on GitHub Pages (.github/workflows/pages.yml) (improvements.md 6.1)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-46
+    name: "Opt-in local notifications for waves and outages"
+    description: "Once the service worker exists, add opt-in, sparse notifications for 'Black Friday in 10 min', 'Your site is down' and 'Offline cap reached' (improvements.md 6.1)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-47
+    name: "Optional cloud save sync"
+    description: "Add an optional code-based cloud save slot so progress survives a phone switch or cleared browser, beyond the export/import string in js/save.js; only worth doing once there are outside players (improvements.md 6.2)."
+    status: ready
+    size: large
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-48
+    name: "Keep backup copies of the last saves"
+    description: "In js/save.js, rotate the last 3 saves (e.g. uptimeTycoon.save.prev1/prev2) and offer to restore one if loading or migrating fails, so a bad release can't wipe weeks of progress (improvements.md 6.3)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: [task-02]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-49
+    name: "Faster offline catch-up for long absences"
+    description: "Offline catch-up runs up to 24h at 10 ticks/s (OFFLINE_CAP_MAX, TICK_RATE in js/config.js); time it on a low-end phone and, if slow, simulate offline time in coarse steps with batched event rolls (improvements.md 6.4)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-50
+    name: "Local play analytics to find where players stall"
+    description: "Log time per era, last screen before quitting and never-used actions to localStorage (viewable in the debug panel, js/debug.js) so real-player stalls can be compared with the balancing bot (improvements.md 6.5)."
+    status: ready
+    size: medium
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-51
+    name: "Casual, active and neglectful profiles for the balancing bot"
+    description: "Add play profiles to tools/balance-bot.js: casual (checks in every 4h, buys a few things), active (20-minute sessions) and neglectful (24h gaps), and tune era target times against the casual profile (improvements.md 7.1)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: [task-17]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-52
+    name: "Explain dead waits with a hint pointing to a speed-up"
+    description: "When nothing affordable is useful, show why and point to the action that gets there sooner (e.g. 'Run a PR campaign to reach Load balancer sooner') in js/ui.js (improvements.md 7.2)."
+    status: ready
+    size: small
+    priority: medium
+    dependencies: [task-23]
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-53
+    name: "One-line 'what is this?' explainer on every upgrade card"
+    description: "Add an optional 'learn' field to upgrades in js/content.js (e.g. 'A load balancer spreads visitors across servers so one dying doesn't take the site down') shown behind an ⓘ tap on each card in js/ui.js; answers designdoc open question 1 (improvements.md 7.3)."
+    status: ready
+    size: medium
+    priority: medium
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
+  - id: task-54
+    name: "Check parody brand names before any public release"
+    description: "Review the parody brand names in js/content.js and designdoc Module 4b (Shopifly, Goggle, MetaBook, etc.) against trademarks and prepare a backup name list before any app store submission (improvements.md 7.4)."
+    status: ready
+    size: small
+    priority: low
+    dependencies: []
+    created_date: 2026-12-21
+    recurring: false
