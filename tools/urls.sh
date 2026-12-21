@@ -3,7 +3,7 @@
 #   tools/urls.sh          show the addresses
 #   tools/urls.sh --start  also start the local server (from the main checkout) if it is down
 set -u
-PORT=8090
+PORT=8765
 ROOT="$(git -C "$(dirname "$0")" worktree list --porcelain | awk 'NR==1{print $2}')"
 
 up() { curl -s -o /dev/null --max-time 2 -w '%{http_code}' "http://127.0.0.1:$PORT/index.html" | grep -q 200; }

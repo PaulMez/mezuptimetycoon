@@ -71,7 +71,7 @@ Host notes:
 `tools/urls.sh` prints every address (localhost, LAN, Tailscale, Pages, artifact) and whether the
 local server is up; `tools/urls.sh --start` starts it from the main checkout if it is down.
 
-`python3 -m http.server 8090` from the repo root, then open http://localhost:8090/.
+`python3 -m http.server 8765` from the repo root, then open http://localhost:8765/.
 Opening `index.html` straight from disk (`file://`) also works, since there are no modules or fetches.
 
 ## Balancing bot
