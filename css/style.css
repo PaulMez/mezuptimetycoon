@@ -78,6 +78,8 @@ button { font: inherit; color: inherit; }
 header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padding: 10px 14px 12px; }
 .stats { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 6px; }
 .stats > div { min-width: 0; }
+.goal { margin-top: 6px; font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; } /* the next goal (task-26) */
+.goal.good { color: var(--good); } .goal.warn { color: var(--warn); }
 .substats { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .stat-value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
