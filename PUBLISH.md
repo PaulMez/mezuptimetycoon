@@ -25,6 +25,7 @@ js/feel.js        Feel: synthesised sounds, haptics, crash alarm, bottleneck-fix
 js/main.js        boot()
 tools/engine.js       Node: loads the sim engine headlessly (not deployed)
 tools/balance-bot.js  Node: headless balancing bot (not deployed)
+tools/urls.sh         prints the game's addresses and local server status (not deployed)
 ```
 
 They are classic scripts (not ES modules) that share one global scope, so order matters:
@@ -66,6 +67,9 @@ Host notes:
 - On the phone: open the link, then use Share › Add to Home Screen (iOS) or ⋮ › Add to Home screen (Android).
 
 ## Local
+
+`tools/urls.sh` prints every address (localhost, LAN, Tailscale, Pages, artifact) and whether the
+local server is up; `tools/urls.sh --start` starts it from the main checkout if it is down.
 
 `python3 -m http.server 8090` from the repo root, then open http://localhost:8090/.
 Opening `index.html` straight from disk (`file://`) also works, since there are no modules or fetches.
