@@ -306,7 +306,7 @@ const CONTENT = {
   },
 
   upgrades: [
-    // --- Tap actions and sliders: the levers on the action bar ---
+    // --- Tap actions (the action bar) and sliders (settings in the Business panel) ---
     { id: 'write', kind: 'tap', era: 1, cat: 'growth', name: 'Write a blog post', desc: '+permanent search traffic',
       cooldown: 4, onTap: [{ op: 'gain', target: 'posts', value: 1 }] },
     { id: 'share', kind: 'tap', era: 1, cat: 'growth', name: 'Share on social', desc: 'Traffic burst for 20s',

@@ -733,6 +733,16 @@ const Sim = {
   /* --- actions --- */
   ready(id) { return state.cooldowns[id] <= 0; },
 
+  /** Set a slider to one of its steps (the Business panel's buttons). */
+  setSlider(id, v) {
+    const a = this.action(id);
+    if (!a || a.kind !== 'slider' || !this.available(a) || v < a.min - 1e-9 || v > a.max + 1e-9) return false;
+    if (state.sliders[id] === v) return false;
+    state.sliders[id] = v;
+    this.dirty();
+    return true;
+  },
+
   doAction(id) {
     const a = this.action(id);
     if (!a || !this.available(a)) return false;
