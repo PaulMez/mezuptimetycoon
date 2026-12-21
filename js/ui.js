@@ -163,6 +163,21 @@ function fmtSpan(lo, hi) {
 }
 
 /** 'Static site' -> 'static site', but keep acronyms: 'CMS blog' stays. */
+/** A gate value in its metric's format ($, %, count). */
+function fmtGoal(c, v) {
+  const f = c.metric ? METRIC_INFO[c.metric].fmt : 'count';
+  return f === 'money' ? fmtMoney(v) : f === 'pct' ? (v * 100).toFixed(1).replace(/\.0$/, '') + '%' : fmtNum(Math.floor(v));
+}
+/** A rough real-time ETA: "~40s", "~6 min", "~2.5 h", "~3 days", "100+ days". */
+function fmtEta(sec) {
+  if (sec < 60) return `~${Math.max(5, Math.ceil(sec / 5) * 5)}s`;
+  if (sec < 3600) return `~${Math.ceil(sec / 60)} min`;
+  if (sec < 86400) { const h = sec / 3600; return `~${h < 10 ? +h.toFixed(1) : Math.round(h)} h`; }
+  return sec < 100 * 86400 ? `~${Math.round(sec / 86400)} days` : '100+ days';
+}
+const GOAL_SAMPLE_GAP = 1;   // s of game time between rate samples for the next-goal ETA (task-26)
+const GOAL_RATE_SPAN = 30;   // rates are measured over the last this many seconds
+const GOAL_RATE_MIN = 3;     // and need at least this much history before an ETA is shown
 const lowerFirst = t => /^[A-Z][A-Z]/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1);
 
 const UI = {
@@ -173,7 +188,7 @@ const UI = {
   init() {
     for (const id of ['money', 'income', 'visitors', 'dropped', 'uptime', 'status', 'subs', 'load-label', 'load-text', 'load-bar', 'chips',
                       'health-text', 'health-bar', 'log', 'upgrades', 'actions', 'version', 'url-domain', 'site-name',
-                      'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty', 'outage',
+                      'url', 'url-lock', 'url-scheme', 'forecast', 'fc-empty', 'outage', 'goal',
                       'era', 'era-title', 'era-earns', 'era-next', 'era-rows', 'era-launch', 'era-exit', 'founder-btn']) this.el[id] = $(id);
     this.el['era-launch'].addEventListener('click', () => Feel.launched(Sim.advanceEra(), this.el.era));
     // Prestige (task-20): sell at an acquisition offer (era 6+) or the era 9 IPO
@@ -444,6 +459,59 @@ const UI = {
     this.el.eraHold = Sim.stat('gate.holdMult');
   },
 
+  /** Goal rows' rate of change per game second, from samples over the last GOAL_RATE_SPAN s (null until there is history). */
+  goalRates(rows) {
+    const t = state.simTime, vals = rows.map(r => r.value);
+    let s = this.goalSamples;
+    // a new era, a load or a reset: start over
+    if (!s || s.era !== state.era || s.n !== rows.length || (s.list.length && t < s.list[s.list.length - 1].t)) {
+      s = this.goalSamples = { era: state.era, n: rows.length, list: [] };
+    }
+    const list = s.list;
+    if (!list.length || t - list[list.length - 1].t >= GOAL_SAMPLE_GAP) list.push({ t, vals });
+    while (list.length > 2 && t - list[1].t >= GOAL_RATE_SPAN) list.shift();
+    const old = list[0], dt = t - old.t;
+    return vals.map((v, i) => dt >= GOAL_RATE_MIN ? (v - old.vals[i]) / dt : null);
+  },
+
+  /** The one-line next goal under the status bar (task-26): the gate row that will take longest, with an ETA. */
+  renderGoal(g, rows) {
+    const el = this.el.goal, rates = this.goalRates(rows);
+    // each unmet row: its progress text, ratio, and game seconds left (Infinity = not moving, null = no rate yet)
+    const left = [];
+    rows.forEach((r, i) => {
+      if (r.met) return;
+      const info = r.c.metric ? METRIC_INFO[r.c.metric] : { label: r.c.stat };
+      let eta = null;
+      if (r.value >= r.target) eta = 0;
+      else if (rates[i] != null) eta = rates[i] > 0 ? (r.target - r.value) / rates[i] : Infinity;
+      if (r.c.for && eta != null) eta += r.holdFor - Math.min(r.held, r.holdFor);
+      const text = r.value >= r.target && r.c.for
+        ? `${info.label} held ${fmtDuration(Math.min(r.held, r.holdFor))} / ${fmtDuration(r.holdFor)}`
+        : `${info.label} ${fmtGoal(r.c, r.value)} / ${fmtGoal(r.c, r.target)}`;
+      left.push({ text, eta, ratio: r.target > 0 ? r.value / r.target : 1 });
+    });
+    if (g && !g.affordable) {
+      const inc = Sim.last.income;
+      left.push({ text: `launch cost ${fmtMoney(state.money)} / ${fmtMoney(g.cost)}`,
+                  eta: inc > 0 ? (g.cost - state.money) / inc : Infinity, ratio: state.money / g.cost });
+    }
+    const head = g ? `Next: ${g.next.name}` : 'Goal: IPO';
+    let text, cls = '';
+    if (!left.length) { text = g ? `${head} · ready to launch!` : `${head} · ready to go public!`; cls = 'good'; }
+    else {
+      // the binding row: longest ETA; rows with no rate yet count as longest, then the least progress
+      const key = x => x.eta == null ? Infinity : x.eta;
+      const b = left.reduce((a, x) => key(x) > key(a) || (key(x) === key(a) && x.ratio < a.ratio) ? x : a);
+      const anyUnknown = left.some(x => x.eta == null);
+      text = `${head} · ${b.text[0].toUpperCase()}${b.text.slice(1)}`;
+      if (b.eta === Infinity) { text += ' · not growing'; cls = 'warn'; }
+      else if (!anyUnknown) text += ' · ' + (b.eta < 1 ? 'almost' : fmtEta(b.eta / Sim.speed));
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.className = 'goal' + (cls ? ' ' + cls : '');
+  },
+
   renderEra() {
     const era = Sim.era(state.era), g = Sim.gate(), rows = g ? g.rows : Sim.goalRows();
     if (this.el.eraShown !== state.era || this.el.eraHold !== Sim.stat('gate.holdMult')) this.buildEraRows(g, rows);
@@ -461,10 +529,8 @@ const UI = {
     this.el['founder-btn'].hidden = !(state.founder.runs > 0 || state.founder.earned > 0);
     this.el['era-next'].textContent = g ? `Next: ${g.next.name}, ${lowerFirst(g.next.business)}`
       : `${era.business}. The final era: reach the goal to go public (IPO), sell, and start again with Founder Experience.`;
-    const fmt = (c, v) => {
-      const f = c.metric ? METRIC_INFO[c.metric].fmt : 'count';
-      return f === 'money' ? fmtMoney(v) : f === 'pct' ? (v * 100).toFixed(1).replace(/\.0$/, '') + '%' : fmtNum(Math.floor(v));
-    };
+    const fmt = fmtGoal;
+    this.renderGoal(g, rows);
     const show = (r, ratio, met, text) => {
       r.value.textContent = text;
       r.bar.style.width = Math.min(100, Math.max(0, ratio) * 100) + '%';
