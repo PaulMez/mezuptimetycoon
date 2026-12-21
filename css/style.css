@@ -78,7 +78,7 @@ button { font: inherit; color: inherit; }
 header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padding: 10px 14px 12px; }
 .stats { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 6px; }
 .stats > div { min-width: 0; }
-.substats { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.substats { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .stat-value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat-value.big { font-size: 24px; }
@@ -89,8 +89,9 @@ header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padd
 .bar { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
 .bar > div { height: 100%; width: 0; border-radius: 4px; transition: width .2s, background-color .2s; }
 .meter-row b { color: var(--text); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
-.chip { flex: 1; padding: 2px 6px; border: 1px solid var(--panel-2); border-radius: 999px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chips { display: flex; gap: 6px; margin-top: 5px; overflow-x: auto; scrollbar-width: none; } /* one row in every era (task-24) */
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: 1 0 auto; padding: 2px 6px; border: 1px solid var(--panel-2); border-radius: 999px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chip.top { color: var(--text); border-color: currentColor; }
 .chip.top.good { color: var(--good); } .chip.top.warn { color: var(--warn); } .chip.top.bad { color: var(--bad); }
 
@@ -133,8 +134,8 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 .tab-dot { position: absolute; top: 4px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--info); }
 .tab-dot.fix { background: var(--warn); }
 .tab-note { font-size: 12px; color: var(--muted); }
-/* --- traffic map (js/map.js): about half the screen on a phone --- */
-.map { display: block; width: 100%; height: clamp(220px, 42vh, 400px); border: 1px solid var(--panel-2); border-radius: 12px; background: var(--bg); cursor: pointer; touch-action: manipulation; }
+/* --- traffic map (js/map.js): 35-40% of the screen in every era (task-24) --- */
+.map { display: block; width: 100%; height: clamp(200px, 38vh, 420px); height: clamp(200px, 38dvh, 420px); border: 1px solid var(--panel-2); border-radius: 12px; background: var(--bg); cursor: pointer; touch-action: manipulation; }
 .flash { animation: flash 0.5s ease-in-out 3; }
 @keyframes flash { 50% { border-color: var(--info); box-shadow: 0 0 0 2px var(--info); } }
 #log { font-size: 13px; color: var(--muted); min-height: 1.4em; }
@@ -178,7 +179,7 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 
 /* --- actions (thumb zone) --- */
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 14px 4px; background: var(--bg); border-top: 1px solid var(--panel-2); }
-/* late eras have a dozen-plus levers: the bar scrolls past 40% of the screen so the map and cards stay visible (task-16) */
+/* the bar never passes 40% of the screen (50% with More open), so the map and cards stay visible (task-16, task-24) */
 .actions { max-height: 40vh; max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .actions::-webkit-scrollbar { display: none; }
 .action {
@@ -199,11 +200,48 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 .actions.dense { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
 .actions.dense .action { min-height: 56px; padding: 6px 8px; border-radius: 12px; }
 .actions.dense .action .a-name { font-size: 13px; line-height: 1.2; }
-.actions.dense .action .a-desc { font-size: 11px; }
-.action.response { grid-column: 1 / -1; min-height: 48px; border-color: var(--bad); background: #2a1a1c; }
+.actions.dense .action .a-desc { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.actions.dense .action .a-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.action.response { order: -1; grid-column: 1 / -1; min-height: 48px; border-color: var(--bad); background: #2a1a1c; }
 .action.response.warning { border-color: var(--warn); background: #2a2418; }
 .action.response:disabled { opacity: .6; }
 .action.response .a-cost { position: absolute; right: 10px; top: 8px; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* task-24: at most ACTIONS_SHOWN taps, then a row with More and Business; taps staff do sink to the end */
+.action.staffed .a-desc { color: var(--good); }
+.a-bar { order: 9999; grid-column: 1 / -1; display: flex; gap: 8px; }
+.a-toggle { position: relative; flex: 1; min-height: 32px; padding: 0 10px; border: 1px solid var(--panel-2); border-radius: 999px;
+            background: none; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+.a-toggle.ready::after { content: ''; position: absolute; top: 6px; right: 10px; width: 7px; height: 7px; border-radius: 50%; background: var(--info); }
+.actions.expanded { max-height: 50vh; max-height: 50dvh; }
+
+/* --- Business panel: settings (pricing, plans, cache, paid ads), one card each --- */
+.business { display: flex; flex-direction: column; gap: 8px; }
+.biz { padding: 10px 12px; border: 1px solid var(--panel-2); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.biz.on { border-color: var(--info); }
+.biz-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.biz-name { font-weight: 600; }
+.biz-desc { font-size: 12px; color: var(--info); text-align: right; font-variant-numeric: tabular-nums; }
+.biz-steps { display: flex; gap: 4px; }
+.biz-steps button { flex: 1; min-width: 0; min-height: 36px; padding: 0 2px; border: 1px solid var(--panel-2); border-radius: 10px;
+                    background: var(--panel-2); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; }
+.biz-steps button.on { border-color: var(--info); color: var(--info); background: var(--bg); }
+
+/* short phones: tighter header and action bar so the map still gets 35%+ of the screen (task-24) */
+@media (max-height: 800px) {
+  header { padding: 8px 12px 8px; }
+  .browserbar { margin-bottom: 6px; }
+  .stat-value { font-size: 16px; } .stat-value.big { font-size: 20px; }
+  .meter { margin-top: 6px; }
+  .forecast { margin-top: 5px; min-height: 22px; }
+  .fc { padding: 2px 8px; }
+  main { padding: 8px 12px; }
+  .actions { padding: 6px 12px 2px; gap: 6px; }
+  .action { min-height: 52px; padding: 6px 8px; }
+  .actions.dense .action { min-height: 48px; padding: 5px 7px; }
+  .a-toggle { min-height: 28px; }
+  footer .foot-btn, #version { min-height: 28px; }
+}
 
 footer { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .foot-btn { min-height: 32px; padding: 0 14px; border: 1px solid var(--panel-2); border-radius: 8px; background: none; color: var(--muted); font-size: 12px; }

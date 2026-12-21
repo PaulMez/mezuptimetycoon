@@ -139,6 +139,10 @@ const Effects = {
 };
 
 const CARD_REFRESH_MS = 250;
+const ACTIONS_SHOWN = 6;      // taps in the action bar before 'More' (task-24: the map keeps its share of the screen)
+const ACTION_HEAL_AT = 50;    // health % below which the maintenance tap jumps to the front
+const ACTION_HOLD_MS = 1500;  // the bar's order holds this long after a touch, so nothing moves under the thumb
+const ACTION_ORDER_MS = 1000; // and re-ranks at most this often
 
 /** Upgrade tabs (designdoc Module 7 tab bar): which content categories each shows. */
 const UPGRADE_TABS = [
@@ -210,18 +214,58 @@ const UI = {
       this.el.responseBtns.push({ e, r, btn, cd: btn.querySelector('.cd'), cost: btn.querySelector('.a-cost'), desc: btn.querySelector('.a-desc') });
     }
 
+    // Action bar (task-24): cooldown taps only, the top ACTIONS_SHOWN by rank, the rest behind 'More'
     this.el.actionBtns = {};
-    for (const a of CONTENT.upgrades) {
-      if (a.kind !== 'tap' && a.kind !== 'slider') continue;
+    for (const a of TAPS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'action';
       btn.innerHTML = `<div class="cd"></div><div class="a-name"></div><div class="a-desc"></div>`;
       btn.querySelector('.a-name').textContent = a.name;
       btn.querySelector('.a-desc').textContent = a.desc;
-      btn.addEventListener('click', () => Feel.tapped(Sim.doAction(a.id), btn));
+      btn.addEventListener('click', () => { this.actionsTapAt = performance.now(); Feel.tapped(Sim.doAction(a.id), btn); });
       this.el.actions.appendChild(btn);
       this.el.actionBtns[a.id] = { btn, cd: btn.querySelector('.cd'), name: btn.querySelector('.a-name'), desc: btn.querySelector('.a-desc') };
+    }
+    this.el.actions.addEventListener('pointerdown', () => { this.actionsTapAt = performance.now(); });
+    const bar = document.createElement('div');
+    bar.className = 'a-bar';
+    bar.innerHTML = '<button type="button" class="a-toggle" id="a-more"></button><button type="button" class="a-toggle" id="a-biz">⚙ Business</button>';
+    this.el.actions.appendChild(bar);
+    this.el.actionBar = bar;
+    this.el.moreBtn = bar.querySelector('#a-more');
+    this.el.bizBtn = bar.querySelector('#a-biz');
+    this.el.moreBtn.addEventListener('click', () => {
+      this.actionsMore = !this.actionsMore;
+      this.actionsOrderAt = 0;
+      this.render();
+      if (!this.actionsMore) this.el.actions.scrollTop = 0;
+    });
+    this.el.bizBtn.addEventListener('click', () => {
+      const t = $('biz-title');
+      t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('business').classList.remove('flash'); void $('business').offsetWidth; $('business').classList.add('flash');
+    });
+
+    // Business panel (task-24): settings, not verbs. One card per slider with a button per step.
+    this.el.bizRows = {};
+    for (const a of SLIDERS) {
+      const card = document.createElement('div');
+      card.className = 'biz';
+      card.innerHTML = '<div class="biz-head"><span class="biz-name"></span><span class="biz-desc"></span></div><div class="biz-steps"></div>';
+      card.querySelector('.biz-name').textContent = a.name;
+      const steps = [];
+      for (let v = a.min, i = 0; v <= a.max + 1e-9; v += a.step, i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = a.labels ? a.labels[i] : (a.max - a.min === a.step ? (v > a.min ? 'On' : 'Off') : String(v));
+        const val = v;
+        b.addEventListener('click', () => { if (Feel.tapped(Sim.setSlider(a.id, val), b)) this.render(); });
+        card.querySelector('.biz-steps').appendChild(b);
+        steps.push({ v: val, b });
+      }
+      $('business').appendChild(card);
+      this.el.bizRows[a.id] = { card, steps, desc: card.querySelector('.biz-desc') };
     }
 
     this.initHosting();
@@ -513,37 +557,8 @@ const UI = {
     this.renderForecast();
     this.renderResponses();
 
-    // Actions: taps and sliders
-    let shownActions = 0;
-    for (const a of CONTENT.upgrades) {
-      const r = this.el.actionBtns[a.id];
-      if (!r) continue;
-      // A timed tap that staff keep running leaves the bar: nothing left to tap (the Team card says so)
-      r.btn.hidden = !Sim.available(a) || (a.kind === 'tap' && Sim.alwaysOn(a));
-      if (!r.btn.hidden) shownActions++;
-      if (a.kind === 'slider') { this.renderSlider(a, r); continue; }
-      const cd = state.cooldowns[a.id];
-      const full = Sim.cooldownOf(a);
-      r.cd.style.width = full ? Math.min(100, cd / full * 100) + '%' : '0';
-      r.btn.disabled = cd > 0;
-      r.btn.style.opacity = cd > 0 ? 0.6 : 1;
-      const burst = a.onTap.find(op => op.op === 'burst');
-      if (a.onTap.some(op => op.op === 'gain' && op.target === 'posts')) r.desc.textContent = `+${fmtNum(this.perPost())} visitors/s, for good`;
-      if (a.onTap.some(op => op.op === 'gain' && op.target === 'health')) r.btn.classList.toggle('urgent', state.health < 25);
-      if (burst) {
-        const needs = burst.needs && burst.needs.subscribers && state.subscribers < burst.needs.subscribers;
-        r.desc.textContent = needs ? 'Needs subscribers' : `+${fmtNum(Sim.burstSize(burst))} visitors/s for ${burst.duration}s`;
-      }
-      if (a.onTap.some(op => op.op === 'mod')) {
-        const left = Sim.modLeft(a.id);
-        r.btn.classList.toggle('on', left > 0);
-        r.desc.textContent = left > 0 ? `Running · ${Math.ceil(left)}s left` : a.desc;
-      }
-      const auto = Sim.autoRate(a);
-      if (auto > 0 && !r.btn.hidden) r.desc.textContent += ` · staff ${fmtNum(auto * 60)}/min`;
-    }
-    // Many levers by era 3: three to a row so the thumb zone stays short
-    this.el.actions.classList.toggle('dense', shownActions > 6);
+    this.renderActions();
+    this.renderBusiness();
 
     this.renderEra();
     this.renderHosting();
@@ -624,25 +639,105 @@ const UI = {
     }
   },
 
-  /** A slider button: paid traffic sliders show cost and visitors; others their setting and the numbers in show. */
-  renderSlider(a, r) {
-    const v = state.sliders[a.id];
-    const label = a.labels ? a.labels[Math.round((v - a.min) / a.step)] : null;
-    r.btn.classList.toggle('on', v !== (a.start ?? a.min));
-    if (label) r.name.textContent = `${a.name}: ${label}`;
-    if (a.costPerSec > 0) {
-      const paidAtMax = Sim.withSlider(a.id, a.max, () => Sim.stat('traffic.paid'));
-      const costAtMax = Sim.withSlider(a.id, a.max, () => Sim.sliderCost(a));
-      r.desc.textContent = v > a.min
-        ? `ON: -${fmtMoney(Sim.sliderCost(a))}/s, +${fmtNum(Sim.stat('traffic.paid'))} visitors/s`
-        : `OFF: ${fmtMoney(costAtMax)}/s for +${fmtNum(paidAtMax)} visitors/s`;
-      return;
+  /**
+   * Action bar (task-24): cooldown taps, at most ACTIONS_SHOWN unless 'More' is open. Rank: a health tap the site
+   * needs now, then ready taps, then ones cooling down or running, then ones staff already do (collapsed to a
+   * 'staff ✓' line); ties go to the newest era's taps, then content order. The order holds still for a moment
+   * after a touch so a button never moves under the thumb.
+   */
+  renderActions() {
+    const shown = [];
+    for (const a of TAPS) {
+      const r = this.el.actionBtns[a.id];
+      // A timed tap that staff keep running leaves the bar: nothing left to tap (the Team card says so)
+      const avail = Sim.available(a) && !Sim.alwaysOn(a);
+      if (!avail) { r.btn.hidden = true; continue; }
+      const cd = state.cooldowns[a.id];
+      const full = Sim.cooldownOf(a);
+      r.cd.style.width = full ? Math.min(100, cd / full * 100) + '%' : '0';
+      r.btn.disabled = cd > 0;
+      r.btn.style.opacity = cd > 0 ? 0.6 : 1;
+      const burst = a.onTap.find(op => op.op === 'burst');
+      const heals = a.onTap.some(op => op.op === 'gain' && op.target === 'health');
+      if (a.onTap.some(op => op.op === 'gain' && op.target === 'posts')) r.desc.textContent = `+${fmtNum(this.perPost())} visitors/s, for good`;
+      if (heals) r.btn.classList.toggle('urgent', state.health < 25);
+      if (burst) {
+        const needs = burst.needs && burst.needs.subscribers && state.subscribers < burst.needs.subscribers;
+        r.desc.textContent = needs ? 'Needs subscribers' : `+${fmtNum(Sim.burstSize(burst))} visitors/s for ${burst.duration}s`;
+      }
+      const left = a.onTap.some(op => op.op === 'mod') ? Sim.modLeft(a.id) : 0;
+      if (a.onTap.some(op => op.op === 'mod')) {
+        r.btn.classList.toggle('on', left > 0);
+        r.desc.textContent = left > 0 ? `Running · ${Math.ceil(left)}s left` : a.desc;
+      }
+      const auto = Sim.autoRate(a);
+      r.btn.classList.toggle('staffed', auto > 0);
+      if (auto > 0) r.desc.textContent = `staff ✓ ${fmtNum(auto * 60)}/min`;
+      const rank = heals && state.health < ACTION_HEAL_AT ? 0 : auto > 0 ? 3 : cd > 0 || left > 0 ? 2 : 1;
+      shown.push({ a, r, rank });
     }
-    const fmt = k => {
-      const u = CONTENT.stats[k].unit, x = Sim.stat(k);
-      return u === '$' ? fmtMoney(x) : u === 'share' ? `${+(x * 100).toPrecision(2)}%` : fmtNum(x);
-    };
-    r.desc.textContent = a.show ? a.show.map(sh => `${fmt(sh.stat)} ${sh.label}`).join(' · ') : a.desc;
+
+    // Re-rank only while the thumb is away from the bar (and at most a few times a second)
+    const now = performance.now();
+    if (!this.actionsOrder || (now - (this.actionsTapAt || -Infinity) > ACTION_HOLD_MS && now - (this.actionsOrderAt || 0) > ACTION_ORDER_MS)
+        || shown.length !== this.actionsOrder.length || shown.some(x => !this.actionsOrder.includes(x.a.id))) {
+      shown.sort((x, y) => x.rank - y.rank || y.a.era - x.a.era || TAPS.indexOf(x.a) - TAPS.indexOf(y.a));
+      this.actionsOrder = shown.map(x => x.a.id);
+      this.actionsOrderAt = now;
+    }
+    const pos = Object.fromEntries(this.actionsOrder.map((id, i) => [id, i]));
+    const extra = Math.max(0, shown.length - ACTIONS_SHOWN);
+    for (const x of shown) {
+      const i = pos[x.a.id] ?? 0;
+      x.r.btn.style.order = i;
+      x.r.btn.hidden = !this.actionsMore && i >= ACTIONS_SHOWN;
+    }
+    if (!extra) this.actionsMore = false;
+    const visible = this.actionsMore ? shown.length : Math.min(shown.length, ACTIONS_SHOWN);
+    // Two to a row while few levers; three when five or more
+    this.el.actions.classList.toggle('dense', visible > 4);
+    this.el.actions.classList.toggle('expanded', !!this.actionsMore);
+
+    const anyBiz = SLIDERS.some(a => Sim.available(a));
+    this.el.moreBtn.hidden = !extra;
+    const label = this.actionsMore ? 'Less ▴' : `More ▾ (${extra})`;
+    if (this.el.moreBtn.textContent !== label) this.el.moreBtn.textContent = label;
+    // A dot when a hidden tap is ready
+    const readyHidden = !this.actionsMore && shown.some(x => x.r.btn.hidden && x.rank <= 1);
+    this.el.moreBtn.classList.toggle('ready', readyHidden);
+    this.el.bizBtn.hidden = !anyBiz;
+    this.el.actionBar.hidden = !extra && !anyBiz;
+  },
+
+  /** Business panel: each setting's steps, its current numbers, and paid-ads cost and visitors. */
+  renderBusiness() {
+    let any = false;
+    for (const a of SLIDERS) {
+      const row = this.el.bizRows[a.id];
+      row.card.hidden = !Sim.available(a);
+      if (row.card.hidden) continue;
+      any = true;
+      const v = state.sliders[a.id];
+      for (const s of row.steps) s.b.classList.toggle('on', Math.abs(s.v - v) < 1e-9);
+      row.card.classList.toggle('on', v !== (a.start ?? a.min));
+      let text;
+      if (a.costPerSec > 0) {
+        const paidAtMax = Sim.withSlider(a.id, a.max, () => Sim.stat('traffic.paid'));
+        const costAtMax = Sim.withSlider(a.id, a.max, () => Sim.sliderCost(a));
+        text = v > a.min
+          ? `-${fmtMoney(Sim.sliderCost(a))}/s, +${fmtNum(Sim.stat('traffic.paid'))} visitors/s`
+          : `${fmtMoney(costAtMax)}/s for +${fmtNum(paidAtMax)} visitors/s`;
+      } else {
+        const fmt = k => {
+          const u = CONTENT.stats[k].unit, x = Sim.stat(k);
+          return u === '$' ? fmtMoney(x) : u === 'share' ? `${+(x * 100).toPrecision(2)}%` : fmtNum(x);
+        };
+        text = a.show ? a.show.map(sh => `${fmt(sh.stat)} ${sh.label}`).join(' · ') : a.desc;
+      }
+      if (row.desc.textContent !== text) row.desc.textContent = text;
+    }
+    $('business').hidden = !any;
+    $('biz-title').hidden = !any;
   },
 
   /** Visitors/s one more post brings in right now: search + backlinks, after reputation and spikes. */
