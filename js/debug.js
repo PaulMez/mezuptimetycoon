@@ -84,7 +84,7 @@ const DebugUI = {
       + ` · offline cap ${fmtDuration(Sim.offlineCap())} · grace ${fmtDuration(Sim.stat('crash.grace'))}`
       + (o ? ` · DOWN ${fmtDuration(o.t)} (${o.cause}), kept ${pct(o.kept)}` : ''));
     const evs = state.events.map(x => `${x.id} ${x.phase}${x.left != null ? ' ' + fmtDuration(x.left) : ''}`);
-    const clocks = Object.entries(state.eventTimers).map(([id, t]) => `${id} in ${fmtDuration(Math.max(0, t - state.simTime))}`);
+    const clocks = Object.entries(state.eventTimers).filter(([, t]) => t !== ONCE_DONE).map(([id, t]) => `${id} in ${fmtDuration(Math.max(0, t - state.simTime))}`);
     lines.push(`Events: ${evs.join(', ') || 'none'} · clocks: ${clocks.join(', ') || 'none'}`);
     $('debug-info').textContent = lines.join('\n');
     for (const b of this.speedBtns) b.classList.toggle('on', +b.dataset.speed === Sim.speed);

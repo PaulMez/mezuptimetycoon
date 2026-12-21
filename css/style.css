@@ -104,6 +104,7 @@ header { background: var(--panel); border-bottom: 1px solid var(--panel-2); padd
       font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
 .fc.warn { color: var(--warn); border-color: var(--warn); }
 .fc.bad { color: var(--bad); border-color: var(--bad); }
+.fc.good { color: var(--good); border-color: var(--good); }
 .fc.incoming { animation: pulse 0.6s infinite; }
 .fc-empty { font-size: 12px; color: var(--muted); opacity: .6; }
 .url.insecure b, .url.insecure #url-scheme { color: var(--bad); }
