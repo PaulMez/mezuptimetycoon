@@ -138,6 +138,23 @@ main > * { flex-shrink: 0; } /* scroll instead of squashing the log, era card an
 .tab-note { font-size: 12px; color: var(--muted); }
 /* --- traffic map (js/map.js): 35-40% of the screen in every era (task-24) --- */
 .map { display: block; width: 100%; height: clamp(200px, 38vh, 420px); height: clamp(200px, 38dvh, 420px); border: 1px solid var(--panel-2); border-radius: 12px; background: var(--bg); cursor: pointer; touch-action: manipulation; }
+.map-wrap { position: relative; }
+/* the bottleneck moved (js/feel.js celebrate): a short banner over the map */
+.celebrate {
+  position: absolute; left: 50%; top: 24px; transform: translateX(-50%); max-width: calc(100% - 20px);
+  display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 14px; pointer-events: none;
+  border: 1px solid var(--good); border-radius: 12px; background: rgba(15, 20, 25, .92); box-shadow: 0 0 18px rgba(63, 185, 80, .35);
+  text-align: center; animation: celebrate 2.8s ease-out forwards;
+}
+.celebrate b { color: var(--good); font-size: 15px; }
+.celebrate span { color: var(--text); font-size: 12px; }
+@keyframes celebrate {
+  0%   { opacity: 0; transform: translate(-50%, -6px) scale(.9); }
+  10%  { opacity: 1; transform: translate(-50%, 0) scale(1.06); }
+  18%  { transform: translate(-50%, 0) scale(1); }
+  82%  { opacity: 1; }
+  100% { opacity: 0; }
+}
 .flash { animation: flash 0.5s ease-in-out 3; }
 @keyframes flash { 50% { border-color: var(--info); box-shadow: 0 0 0 2px var(--info); } }
 #log { font-size: 13px; color: var(--muted); min-height: 1.4em; }
@@ -287,6 +304,15 @@ dialog .row { display: flex; gap: 8px; }
 .away-cause { font-weight: 700; color: var(--bad); }
 .away-fix { font-weight: 700; }
 
+/* --- fix the bottleneck: the list the pulsing map node opens (js/fix.js, task-30) --- */
+#fix-dialog { max-height: 90vh; overflow-y: auto; }
+.fix-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.fix-head h3 { margin: 0; }
+.fix-load { font-weight: 700; font-size: 14px; }
+.fix-load.good { color: var(--good); } .fix-load.warn { color: var(--warn); } .fix-load.bad { color: var(--bad); }
+#fix-rows { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.fix-gain { font-size: 13px; font-weight: 600; color: var(--good); }
+
 /* --- prestige: acquisition / IPO button and the Founder Experience dialog (task-20) --- */
 .era-exit { margin: 0; border-color: var(--warn); color: var(--warn); background: none; }
 .era-exit.ipo { border-color: var(--good); background: var(--good); color: var(--bg); }
@@ -313,6 +339,6 @@ dialog .row { display: flex; gap: 8px; }
 .action.pop { animation: pop .45s ease-out; }
 .action.urgent.pop { animation: pop .45s ease-out, pulse 1s infinite .45s; }
 @media (prefers-reduced-motion: reduce) {
-  .pop, .action.pop { animation: none; }
+  .pop, .action.pop, .celebrate { animation: none; }
   .upgrade:not(:disabled):active, .action:active:not(:disabled), .host-btns button:not(:disabled):active, .wide:not(:disabled):active { transform: none; }
 }

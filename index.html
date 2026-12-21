@@ -39,7 +39,10 @@
     </div>
   </header>
   <main>
-    <canvas id="map" class="map" role="img" aria-label="Traffic map: requests flow from visitors through your servers to revenue. Tap a component for its upgrades."></canvas>
+    <div class="map-wrap">
+      <canvas id="map" class="map" role="img" aria-label="Traffic map: requests flow from visitors through your servers to revenue. The bottleneck pulses: tap it for the upgrades that fix it. Tap any other component for its upgrades."></canvas>
+      <div id="celebrate" class="celebrate" role="status" aria-live="polite" hidden><b id="celebrate-head"></b><span id="celebrate-sub"></span></div>
+    </div>
     <div id="log"></div>
     <section id="era" class="era">
       <div class="era-head"><span id="era-title"></span><span id="era-earns"></span></div>
@@ -110,6 +113,14 @@
   <button type="button" class="wide" id="close-away">Back to work</button>
 </dialog>
 
+<dialog id="fix-dialog">
+  <div class="fix-head"><h3 id="fix-title">Bottleneck</h3><span id="fix-load" class="fix-load"></span></div>
+  <p class="hint" id="fix-hint"></p>
+  <div id="fix-rows"></div>
+  <button type="button" class="wide" id="fix-all">See all upgrades for this part</button>
+  <button type="button" class="wide" id="close-fix">Close</button>
+</dialog>
+
 <dialog id="founder-dialog">
   <h3>Founder Experience</h3>
   <p class="hint" id="founder-head"></p>
@@ -155,6 +166,7 @@
 <script src="js/startup.js"></script>
 <script src="js/founder.js"></script>
 <script src="js/away.js"></script>
+<script src="js/fix.js"></script>
 <script src="js/debug.js"></script>
 <script src="js/feel.js"></script>
 <script src="js/main.js"></script>

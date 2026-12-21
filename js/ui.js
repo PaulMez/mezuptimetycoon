@@ -59,7 +59,10 @@ const Effects = {
     return o;
   },
 
-  /** { lines: ['+20 req/s', ...], fixes: Set of resources (and 'health') it relieves, upkeep } for the next level of d. */
+  /**
+   * { lines: ['+20 req/s', ...], fixes: Set of resources (and 'health') it relieves, gain, upkeep } for the next level of d.
+   * gain: per active resource, how much more room it leaves (0.25 = 25% more; Infinity from none), for sorting fixes.
+   */
   preview(d) {
     if (Sim.maxed(d.id)) return null;
     const before = this.outcomes(), upkeep0 = Sim.upkeep();
@@ -79,7 +82,8 @@ const Effects = {
       Sim.dirty();
     }
 
-    const lines = [], fixes = new Set();
+    const lines = [], fixes = new Set(), gain = {};
+    const more = (a, b) => !(b > a * (1 + 1e-9)) ? 0 : a > 0 && isFinite(a) ? b / a - 1 : Infinity;
     const changed = k => {
       const a = before[k], b = after[k];
       return Math.abs(b - a) > 1e-9 * Math.max(1, Math.abs(a));
@@ -94,6 +98,7 @@ const Effects = {
       else if (r === 'storage' && changed('room.storage')) lines.push(`${fmtDelta(delta('room.storage'))} GB free`);
       if (after['room.' + r] > before['room.' + r] * (1 + 1e-9)) fixes.add(r);
       if (CONTENT.resources[r].fleet && after['cap.' + r] > before['cap.' + r] * (1 + 1e-9)) fixes.add(r); // more power
+      gain[r] = ('room.' + r) in before ? more(before['room.' + r], after['room.' + r]) : CONTENT.resources[r].fleet ? more(before['cap.' + r], after['cap.' + r]) : 0;
     }
     if (changed('visitors')) lines.push(`${fmtDelta(delta('visitors'))} visitors/s`);
     if (changed('income')) lines.push(`${fmtDelta(delta('income'), fmtMoney)}/s`);
@@ -134,7 +139,7 @@ const Effects = {
     pctLine('odRun', 'on-demand cost');
     pctLine('odSpin', 'on-demand start time');
     for (const k in CONTENT.stats) if (('flag.' + k) in after && changed('flag.' + k) && after['flag.' + k] > 0) lines.push(CONTENT.stats[k].desc.replace(/^1 = /, ''));
-    return { lines, fixes, upkeep: upkeep1 - upkeep0 };
+    return { lines, fixes, gain, upkeep: upkeep1 - upkeep0 };
   },
 };
 

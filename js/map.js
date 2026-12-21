@@ -4,8 +4,10 @@
    TRAFFIC MAP (designdoc Module 7): requests flow as dots from visitors
    through the stack (network/CDN, DNS or load balancer, servers, cache,
    database) to revenue. Green dots are served, amber slow (served late, or
-   bounced), red dropped at the bottleneck. The bottleneck pulses; tapping a
-   component opens its upgrades.
+   bounced), red dropped at the bottleneck. The bottleneck always pulses, with
+   a BOTTLENECK tag once it slows visitors (improvements.md 3.1); tapping it opens
+   the upgrades that fix it (js/fix.js), tapping any other component its upgrades.
+   When a fix moves the bottleneck, sparks burst from the fixed part (burst()).
 
    Built for 60fps on a phone:
    - the static layer (lines, boxes, labels) is drawn to an offscreen canvas
@@ -18,6 +20,7 @@
 const MAP_BG_MS = 250;          // static layer refresh
 const MAP_POOL = 320;           // most dots in flight
 const MAP_COINS = 16;           // most coin pops in flight
+const MAP_SPARKS = 36;          // sparks in a bottleneck-fixed burst
 const MAP_DOT = 3.5;            // dot size (CSS px)
 const MAP_TRIP = 2.4;           // seconds for a dot to cross the map at normal load
 const MAP_COLORS = { good: '#3fb950', warn: '#d29922', bad: '#f85149', line: '#2a3440', pipe: '#2f81f7', grid: '#18202a', box: '#1a2129', boxTop: '#222c37', edge: '#33404d', text: '#e6edf3', muted: '#8b98a5', coin: '#f2cc60' };
@@ -39,6 +42,9 @@ const MAP_NODES = [
   { id: 'revenue',  col: 'revenue',  icon: '💰', ups: ['upsells', 'affiliatedeals', 'abtest', 'adlayout'] },
 ];
 const MAP_NODE = Object.fromEntries(MAP_NODES.map(n => [n.id, n]));
+/** The map node that shows each resource's load (the one to pulse when it is the bottleneck). */
+const RESOURCE_NODE = { bandwidth: 'edge', compute: 'servers', database: 'db', writes: 'db', storage: 'disk',
+                        queue: 'lb', replication: 'db', power: 'servers' };
 
 const TrafficMap = {
   canvas: null, ctx: null, bg: null, bctx: null,
@@ -51,6 +57,8 @@ const TrafficMap = {
   dots: [], live: 0,
   coins: [], coinLive: 0,
   tapped: null,     // { id, t } brief highlight after a tap
+  sparks: [], sparkLive: 0,
+  fixedFlash: null, // { id, t } green ring on the part just fixed
 
   init() {
     this.canvas = $('map');
@@ -60,6 +68,7 @@ const TrafficMap = {
     this.bctx = this.bg.getContext('2d', { alpha: false });
     for (let i = 0; i < MAP_POOL; i++) this.dots.push({ route: 0, d: 0, stop: 0, kind: 0, speed: 0, dieT: 0, x: 0, y: 0 });
     for (let i = 0; i < MAP_COINS; i++) this.coins.push({ x: 0, y: 0, t: 0 });
+    for (let i = 0; i < MAP_SPARKS; i++) this.sparks.push({ x: 0, y: 0, vx: 0, vy: 0, t: 0, c: 0 });
     if (window.ResizeObserver) new ResizeObserver(() => this.resize()).observe(this.canvas);
     else window.addEventListener('resize', () => this.resize());
     if (window.IntersectionObserver) new IntersectionObserver(es => { this.visible = es[es.length - 1].isIntersecting; }).observe(this.canvas);
@@ -179,13 +188,17 @@ const TrafficMap = {
     const base = CONTENT.stats['perVisitor.database'].base;
     return Math.max(0, Math.min(0.95, 1 - Sim.stat('perVisitor.database') / base));
   },
-  /** The component to pulse: the busiest resource once it slows visitors, or what took the site down. */
+  /** The component to pulse: the busiest resource (the bottleneck), or what took the site down. */
   hotNode() {
     const L = Sim.last;
     if (L.down) return (L.loads?.storage || 0) >= 1 ? 'disk' : 'servers';
-    if (!(L.topLoad > Sim.stat('latency.slowAt'))) return null;
-    return { bandwidth: 'edge', compute: 'servers', database: 'db', writes: 'db', storage: 'disk',
-             queue: 'lb', replication: 'db', power: 'servers' }[L.bottleneck] || null;
+    if (!L.loads || !(L.topLoad > 0)) return null;
+    return RESOURCE_NODE[L.bottleneck] || null;
+  },
+  /** How loud the pulse is: 0 calm (the bottleneck has room), 1 slowing visitors, 2 full or down. */
+  hotLevel() {
+    const L = Sim.last;
+    return L.down || L.topLoad > 1 ? 2 : L.topLoad > Sim.stat('latency.slowAt') ? 1 : 0;
   },
   /** Where dropped visitors stop: the busiest non-checkout resource (what L.dropped comes from). */
   dropNode() {
@@ -437,15 +450,17 @@ const TrafficMap = {
     c.drawImage(this.bg, 0, 0);
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     const hot = this.hotNode();
-    if (hot && lay.rects[hot]) {
-      const r = lay.rects[hot], a = 0.35 + 0.65 * Math.abs(Math.sin(this.time * 4));
-      const col = Sim.last.down || Sim.last.topLoad > 1 ? MAP_COLORS.bad : MAP_COLORS.warn;
-      c.strokeStyle = col;
-      c.globalAlpha = a; c.lineWidth = 2.5;
-      this.round(c, r.x - 1, r.y - 1, r.w + 2, r.h + 2, Math.min(9, r.h / 3)); c.stroke();
-      c.globalAlpha = a * 0.35; c.lineWidth = 6;
-      this.round(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8, Math.min(11, r.h / 3 + 3)); c.stroke();
-      c.globalAlpha = 1;
+    if (hot && lay.rects[hot]) this.drawPulse(c, lay.rects[hot], this.hotLevel());
+    if (this.fixedFlash) {
+      const r = lay.rects[this.fixedFlash.id], f = this.fixedFlash;
+      f.t += dt;
+      if (!r || f.t >= 1.2) this.fixedFlash = null;
+      else {
+        const k = f.t / 1.2, grow = 3 + k * 18;
+        c.strokeStyle = MAP_COLORS.good; c.lineWidth = 3 * (1 - k) + 1; c.globalAlpha = 1 - k;
+        this.round(c, r.x - grow, r.y - grow, r.w + grow * 2, r.h + grow * 2, Math.min(12, r.h / 3) + grow); c.stroke();
+        c.globalAlpha = 1;
+      }
     }
     if (this.tapped) {
       const r = lay.rects[this.tapped.id];
@@ -474,6 +489,18 @@ const TrafficMap = {
       }
     }
     c.globalAlpha = 1;
+    if (this.sparkLive) {
+      const cols = [MAP_COLORS.good, MAP_COLORS.coin, MAP_COLORS.text];
+      for (let i = this.sparkLive - 1; i >= 0; i--) {
+        const p = this.sparks[i];
+        p.t += dt;
+        if (p.t >= 1) { const last = --this.sparkLive; this.sparks[i] = this.sparks[last]; this.sparks[last] = p; continue; }
+        p.vy += 90 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+        c.globalAlpha = 1 - p.t; c.fillStyle = cols[p.c];
+        c.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+      }
+      c.globalAlpha = 1;
+    }
     if (this.coinLive) {
       c.fillStyle = MAP_COLORS.coin;
       for (let i = this.coinLive - 1; i >= 0; i--) {
@@ -484,6 +511,47 @@ const TrafficMap = {
         c.beginPath(); c.arc(co.x, co.y - 4 - co.t * 18, 2.5, 0, Math.PI * 2); c.fill();
       }
       c.globalAlpha = 1;
+    }
+  },
+
+  /**
+   * The bottleneck pulse: an outline that breathes, and once it slows visitors a ring that ripples
+   * outwards plus a BOTTLENECK tag, so it reads at a glance. Calm (level 0): a soft amber breathe only.
+   */
+  drawPulse(c, r, level) {
+    const col = level === 2 ? MAP_COLORS.bad : MAP_COLORS.warn;
+    const rad = Math.min(9, r.h / 3);
+    const speed = level ? 5 : 2.2, s = Math.abs(Math.sin(this.time * speed));
+    c.strokeStyle = col;
+    c.globalAlpha = level ? 0.45 + 0.55 * s : 0.25 + 0.35 * s; c.lineWidth = level ? 2.5 : 1.5;
+    this.round(c, r.x - 1, r.y - 1, r.w + 2, r.h + 2, rad); c.stroke();
+    c.globalAlpha = (level ? 0.4 : 0.18) * s; c.lineWidth = 6;
+    this.round(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8, rad + 3); c.stroke();
+    if (level) {
+      const k = (this.time * (level === 2 ? 1.4 : 1)) % 1, grow = 4 + k * 14; // ripple, about once a second
+      c.globalAlpha = 0.55 * (1 - k); c.lineWidth = 2;
+      this.round(c, r.x - grow, r.y - grow, r.w + grow * 2, r.h + grow * 2, rad + grow); c.stroke();
+      // Tag above the box: it says what this is and that a tap helps
+      const text = 'BOTTLENECK', fs = 8;
+      c.font = `700 ${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      const tw = c.measureText(text).width + 8, th = fs + 5;
+      const tx = Math.max(2, Math.min(this.w - tw - 2, r.cx - tw / 2)), ty = Math.max(2, r.y - th - 6);
+      c.globalAlpha = 0.85 + 0.15 * s; c.fillStyle = col;
+      this.round(c, tx, ty, tw, th, th / 2); c.fill();
+      c.fillStyle = '#0f1419'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(text, tx + tw / 2, ty + th / 2 + 0.5);
+    }
+    c.globalAlpha = 1;
+  },
+
+  /** The bottleneck moved off this resource: sparks and a green ring on the part that was fixed. */
+  burst(resource) {
+    const id = RESOURCE_NODE[resource], r = this.layout?.rects[id];
+    if (!r) return;
+    this.fixedFlash = { id, t: 0 };
+    while (this.sparkLive < MAP_SPARKS) {
+      const p = this.sparks[this.sparkLive++], a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 80;
+      p.x = r.cx; p.y = r.cy; p.vx = Math.cos(a) * v; p.vy = Math.sin(a) * v - 40; p.t = Math.random() * 0.3; p.c = (Math.random() * 3) | 0;
     }
   },
 
@@ -503,6 +571,9 @@ const TrafficMap = {
     if (!best || bestD > 28) return;
     this.tapped = { id: best.id, t: 0.6 };
     Feel.tapped(true);
-    UI.openUpgrades(best);
+    // The pulsing bottleneck opens the fixes for it, best first; other parts open their upgrades
+    const L = Sim.last;
+    if (!L.down && best.id === this.hotNode() && RESOURCE_NODE[L.bottleneck] === best.id) FixUI.show(L.bottleneck, best);
+    else UI.openUpgrades(best);
   },
 };

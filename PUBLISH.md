@@ -13,14 +13,15 @@ js/events.js      Events: event engine (forecast, triggers, responses), no DOM
 js/save.js        Save: localStorage, export/import, offline catch-up (to the first crash), claude.hot
 js/format.js      number/money/duration formatting
 js/ui.js          UI: renders state, forwards input to Sim
-js/map.js         TrafficMap: the live traffic map canvas (dots, bottleneck pulse, tap to open upgrades)
+js/map.js         TrafficMap: the live traffic map canvas (dots, bottleneck pulse, tap to fix, fixed burst)
 js/loop.js        fixed-step loop on requestAnimationFrame
 js/confirm.js     two-tap confirm (sandboxed hosts block confirm())
 js/startup.js     Startup, SetupUI, SaveUI
 js/founder.js     FounderUI: prestige, the Founder Experience perk shop (task-20)
 js/away.js        AwayUI: the 'while you were away' summary
+js/fix.js         FixUI: the 'fix the bottleneck' list the pulsing map node opens (task-30)
 js/debug.js       hidden debug panel
-js/feel.js        Feel: synthesised sounds, haptics, crash alarm (footer toggle)
+js/feel.js        Feel: synthesised sounds, haptics, crash alarm, bottleneck-fixed celebration (footer toggle)
 js/main.js        boot()
 tools/engine.js       Node: loads the sim engine headlessly (not deployed)
 tools/balance-bot.js  Node: headless balancing bot (not deployed)
