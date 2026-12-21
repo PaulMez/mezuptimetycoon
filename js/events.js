@@ -13,6 +13,8 @@
    Running events live in state.events, clocks in state.eventTimers and
    response cooldowns in state.eventCooldowns, so they save and run offline.
    ============================================================ */
+const ONCE_DONE = -1; // state.eventTimers value of a 'once' event that has happened this run
+
 const Events = {
   fired: [],  // names of events that hit since the last reset (the 'while you were away' line)
   rates: {},  // smoothed change per second of each threshold event's metric (forecast ETAs)
@@ -60,6 +62,7 @@ const Events = {
     const inst = { id: e.id, phase: 'warning', left: warning, effects: this.rollEffects(e) };
     if (forced) inst.forced = true;
     state.events.push(inst);
+    if (e.trigger.type === 'once') state.eventTimers[e.id] = ONCE_DONE; // however it started (debug panel too), not again this run
     if (warning > 0) Sim.say(`${e.icon || '⚠'} Incoming: ${e.name} in ${fmtDuration(Math.ceil(warning))}`);
     else this.activate(inst);
     return true;
@@ -144,6 +147,7 @@ const Events = {
     // What it needed is gone (e.g. switched away from the provider): it stops, unless the debug panel fired it
     if (inst && !inst.forced && (e.requires || []).some(c => !Sim.meets(c))) { this.end(inst); return; }
     if (t.type === 'external') return; // fired by the sim (fire()), no clock of its own
+    if (t.type === 'once') { this.checkOnce(e, inst); return; }
     const ok = this.eligible(e);
 
     if (t.type === 'threshold') {
@@ -175,6 +179,16 @@ const Events = {
       if (t.type === 'scheduled') state.eventTimers[e.id] = due + t.every;
       else delete state.eventTimers[e.id];   // countdown: restarts when the event ends
     }
+  },
+
+  /** A scripted one-off (trigger 'once'): its clock is t.at until it starts, then ONCE_DONE for the rest of the run. */
+  checkOnce(e, inst) {
+    const t = e.trigger, now = state.simTime, due = state.eventTimers[e.id];
+    if (due === ONCE_DONE || inst) return;
+    if (due == null) state.eventTimers[e.id] = t.at;
+    if (now < t.at - this.lead(e) || !this.eligible(e)) return;
+    if (now <= t.at + EVENT_ONCE_LATE) this.start(e, { warning: Math.max(0, t.at - now) });
+    else state.eventTimers[e.id] = ONCE_DONE; // long past it (an old save): skipped
   },
 
   /* --- on-call staff (designdoc Module 4 Team: DevOps engineer, SRE on-call) --- */
@@ -232,7 +246,10 @@ const Events = {
     for (const e of CONTENT.events) {
       if (this.instance(e.id) || !this.eligible(e)) continue;
       const t = e.trigger;
-      if ((t.type === 'countdown' || (t.type === 'scheduled' && state.eventTimers[e.id] - state.simTime <= EVENT_FORECAST_HORIZON)) && state.eventTimers[e.id] != null) {
+      if (t.type === 'once') {
+        const due = state.eventTimers[e.id];
+        if (due != null && due !== ONCE_DONE) out.push({ e, kind: 'clock', left: due - state.simTime, soon: due - state.simTime <= this.lead(e) });
+      } else if ((t.type === 'countdown' || (t.type === 'scheduled' && state.eventTimers[e.id] - state.simTime <= EVENT_FORECAST_HORIZON)) && state.eventTimers[e.id] != null) {
         const left = state.eventTimers[e.id] - state.simTime;
         out.push({ e, kind: 'clock', left, soon: left <= this.lead(e) });
       } else if (t.type === 'threshold' && t.warnAt != null) {

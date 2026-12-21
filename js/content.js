@@ -111,6 +111,8 @@
                           (renewals); always on the forecast strip
                         | { type:'scheduled', every, first? }  known waves on a fixed cadence
                         | { type:'external' }   fired by a sim mechanic (hosting failures.event)
+                        | { type:'once', at }   a scripted one-off: hits at `at` s into the run, once per run
+                          (on the forecast strip from the start; a save loaded long past it just skips it)
              requires:  conditions that must all hold before the event can happen at all
              warning:   seconds, [min, max] or 'meter' (the forecast shows the metric instead)
                         Random and scheduled events sit on the forecast strip for this long before
@@ -127,6 +129,7 @@
                           endsEvent?, effects?, duration?: seconds | 'event', ops?: [{ op:'set', target, value }] }
                         effects last `duration` s, or until the event ends with 'event'.
                         endsEvent on a threshold event ends it only if the metric is back below gte.
+             friendly:  true = good news (a free wave): the forecast strip shows it in green, not red
              threat:    true = an attack or incident: stat events.threatSeverity scales its effects and onHit
              incident:  'small'|'big': staff with stat staff.<small|big> >= 1 tap its first usable response
                         once it has run staff.respondDelay seconds (designdoc Module 4 Team: DevOps, SRE)
@@ -286,7 +289,7 @@ const CONTENT = {
     'capacity.power':     { base: 150,  unit: 'MW',         desc: 'Power your own data centres can draw' },
     'valuation.multiple': { base: 10,   unit: 'x',          desc: 'Valuation = yearly revenue x this (IPO)' },
     // Founder Experience perks (task-20): carried from run to run
-    'start.cash':         { base: 0,    unit: '$',          desc: 'Cash in the bank when a run starts (Seed money)' },
+    'start.cash':         { base: 10,   unit: '$',          desc: 'Cash in the bank when a run starts (Seed money; $10 fills the first minute with buys, task-31)' },
     'cost.team':          { base: 1,    unit: 'x',          desc: 'Multiplier on the price of every hire (Team tab)' },
     'gate.holdMult':      { base: 1,    unit: 'x',          desc: "Multiplier on how long an era goal must hold ('for' conditions)" },
     // Stocks: a slow, flaky site churns faster
@@ -740,7 +743,7 @@ const CONTENT = {
   eras: [
     { id: 1, name: 'Hello World', business: 'Personal static blog on shared hosting', earnsFrom: 'Banner ad views',
       revenueModel: 'adViews', bottleneck: 'bandwidth', targetTime: 0,
-      advanceWhen: [{ metric: 'earned', gte: 900 }],
+      advanceWhen: [{ metric: 'earned', gte: 1000 }],
       variants: [
         { id: 'tech',   name: 'Tech blog',   post: 'tutorial', desc: 'Readers click ads that pay well, but search is crowded',
           effects: [{ stat: 'revenue.value', op: 'pct', value: 0.2 }, { stat: 'traffic.organicMult', op: 'pct', value: -0.1, downside: true }] },
@@ -923,6 +926,13 @@ const CONTENT = {
 
   // Events (designdoc Module 5): the first three
   events: [
+    // Task-31: the first minute. A safe, scripted wave that teaches the forecast strip and pays out
+    { id: 'firstviral', name: 'Your first post went viral', icon: '🎉', era: 1, friendly: true,
+      desc: 'A forum loved your post: 2.5x traffic for 30s. Spikes pay when you have room to serve them',
+      trigger: { type: 'once', at: 20 },
+      warning: 8, duration: 30,
+      effects: [{ stat: 'traffic.spike', op: 'mult', value: 2.5 }],
+      preparedBy: [{ upgrade: 'bandwidth', hint: 'Bandwidth to serve the next, bigger one' }] },
     { id: 'frontpage', name: 'Front-page spike', icon: '🔥', era: 1,
       desc: 'A post hits the front page: 10x to 50x traffic. Serve it and cash in',
       trigger: { type: 'random', meanInterval: 2 * 3600, minGap: 10 * 60 },
@@ -1217,7 +1227,7 @@ const HOSTING_RESOURCES = ['compute', 'bandwidth'];            // what servers a
 const STARTING_LEVELS = {};
 
 // Event trigger types and when a response button shows
-const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled', 'external'];
+const TRIGGER_TYPES = ['random', 'threshold', 'countdown', 'scheduled', 'external', 'once'];
 const RESPONSE_WHEN = ['active', 'warning', 'both'];
 // State fields a response's 'set' op may change
 const RESPONSE_TARGETS = ['logsGB'];
@@ -1231,6 +1241,7 @@ const AUDIENCE_MIN = 0.25;             // outages never shrink the search audien
 const EVENT_PREP_MAX = 3;              // preparedBy can at most triple an event's warning, duration or severity
 const EVENT_DEBUG_WARNING = 10;        // s: longest warning when the debug panel fires an event
 const EVENT_RATE_SMOOTHING = 30;       // s: how quickly a meter's fill-rate estimate follows changes
+const EVENT_ONCE_LATE = 60;           // s: a 'once' event still fires this long past its time (a reload), then it is skipped
 const EVENT_FORECAST_HORIZON = 6 * 3600; // s: scheduled waves show on the forecast strip this far ahead
 
 /** Check CONTENT against the schema above; returns a list of problems (empty = valid). */
@@ -1514,6 +1525,7 @@ function validateContent(C) {
     }
     if ((t.type === 'countdown' || t.type === 'scheduled') && !(num(t.every) && t.every > 0)) err(w, `${t.type} trigger needs every > 0`);
     if (t.type === 'scheduled' && t.first != null && !(num(t.first) && t.first >= 0)) err(w, 'first must be >= 0');
+    if (t.type === 'once' && !(num(t.at) && t.at >= 0)) err(w, 'once trigger needs at >= 0');
     if (!(e.duration === null || (num(e.duration) && e.duration > 0) || isRange(e.duration))) err(w, 'duration must be seconds, [min,max] or null');
     if (!(e.warning === 'meter' || (num(e.warning) && e.warning >= 0) || isRange(e.warning))) err(w, "warning must be seconds, [min,max] or 'meter'");
     if (e.warning === 'meter' && t.type !== 'threshold') err(w, "warning 'meter' needs a threshold trigger");

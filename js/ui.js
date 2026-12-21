@@ -679,7 +679,7 @@ const UI = {
       shown.add(f.e.id);
       const name = `${f.e.icon || '⚠'} ${f.e.name}`;
       let text, cls = '';
-      if (f.kind === 'active') { text = f.left == null ? `${name} · fix it!` : `${name} · ${fmtDuration(Math.ceil(f.left))} left`; cls = 'bad'; }
+      if (f.kind === 'active') { text = f.left == null ? `${name} · fix it!` : `${name} · ${fmtDuration(Math.ceil(f.left))} left`; cls = f.e.friendly ? 'good' : 'bad'; }
       else if (f.kind === 'warning') { text = `${name} in ${fmtDuration(Math.ceil(f.left))}`; cls = 'warn incoming'; }
       else if (f.kind === 'meter') { text = `${name} ${Math.floor(f.value * 100)}%${isFinite(f.eta) ? ' · ~' + fmtDuration(f.eta) : ''}`; cls = 'warn'; }
       else { text = `${name} in ${fmtDuration(Math.ceil(f.left))}`; cls = f.soon ? 'warn' : ''; }
