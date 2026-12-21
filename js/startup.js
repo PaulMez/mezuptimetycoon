@@ -8,6 +8,12 @@ const Startup = {
   slug(name) {
     return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   },
+  /** A random idea from the 🎲 list, avoiding `not` when there's a choice. */
+  randomName(not = '') {
+    const all = CONTENT.setup.names, pool = all.filter(n => n !== not);
+    const list = pool.length ? pool : all;
+    return list[Math.floor(Math.random() * list.length)];
+  },
   suggestDomain(name) { const s = this.slug(name); return s ? s + CONTENT.setup.domainSuffix : ''; },
 
   /** Tidy a typed domain; returns '' if it can't be made valid. */
@@ -54,10 +60,7 @@ const SetupUI = {
     name.addEventListener('input', () => { if (!this.domainEdited) domain.value = Startup.suggestDomain(name.value); this.err(''); });
     domain.addEventListener('input', () => { this.domainEdited = domain.value.trim() !== ''; this.err(''); });
     $('setup-shuffle').addEventListener('click', () => {
-      const pool = CONTENT.setup.names.filter(n => n !== name.value);
-      name.value = pool[Math.floor(Math.random() * pool.length)];
-      this.domainEdited = false;
-      domain.value = Startup.suggestDomain(name.value);
+      this.fillRandom(name.value);
       this.err('');
     });
     $('setup-form').addEventListener('submit', (e) => { e.preventDefault(); this.submit(); });
@@ -82,11 +85,23 @@ const SetupUI = {
 
   err(text) { $('setup-err').textContent = text; },
 
+  /** Put a random name and its domain in the form, so Launch works with one tap (task-25). */
+  fillRandom(not = '') {
+    const name = $('setup-name');
+    name.value = Startup.randomName(not);
+    name.placeholder = name.value;
+    this.domainEdited = false;
+    $('setup-domain').value = Startup.suggestDomain(name.value);
+    $('setup-domain').placeholder = $('setup-domain').value;
+  },
+
   show() {
     const st = state.startup;
-    $('setup-name').value = st?.name || '';
-    $('setup-domain').value = st?.domain || '';
-    this.domainEdited = !!st;
+    if (st) {
+      $('setup-name').value = st.name;
+      $('setup-domain').value = st.domain;
+      this.domainEdited = true;
+    } else if (!$('setup-name').value.trim()) this.fillRandom(); // keep what was typed before a trip to the Founder shop
     this.pick(st?.niche || CONTENT.eras[0].variants[0].id);
     // Niche know-how (task-20) makes the variants better: show them as this run will get them
     for (const b of this.nicheBtns) b.querySelector('.niche-mods').textContent = this.describeEffects(Sim.nicheEffects(CONTENT.eras[0].variants.find(v => v.id === b.dataset.niche)));
@@ -95,14 +110,15 @@ const SetupUI = {
     $('setup-founder').textContent = `Spend Founder Experience (${f.fx} FX)`;
     $('setup-hint').textContent = f.runs > 0
       ? `Startup #${f.runs + 1}. Your Founder Experience comes with you${cash > 0 ? `, and ${fmtMoney(cash)} of seed money` : ''}.`
-      : 'Every empire starts as a tiny blog on cheap shared hosting. Give it a name.';
+      : 'Every empire starts as a tiny blog on cheap shared hosting. Keep this name, or make it yours.';
     this.err('');
     this.open = true;
     $('setup').hidden = false;
   },
 
   submit() {
-    const name = $('setup-name').value.trim().replace(/\s+/g, ' ');
+    // A cleared field falls back to the name shown as its placeholder (task-25)
+    const name = ($('setup-name').value.trim() || $('setup-name').placeholder.trim()).replace(/\s+/g, ' ');
     if (!name) { this.err('Give your startup a name.'); $('setup-name').focus(); return; }
     const domain = Startup.normalizeDomain($('setup-domain').value || Startup.suggestDomain(name));
     if (!domain) { this.err('Domains use letters, numbers and hyphens, like bytebakery.com'); $('setup-domain').focus(); return; }
@@ -110,6 +126,7 @@ const SetupUI = {
     Sim.startRun({ name: name.slice(0, CONTENT.setup.nameMax), domain, niche: this.niche || CONTENT.eras[0].variants[0].id }); // the niche's effects feed the stats
     this.open = false;
     $('setup').hidden = true;
+    $('setup-name').value = $('setup-domain').value = ''; // the next run gets a fresh random name
     document.activeElement?.blur?.();
     Loop.last = performance.now(); Loop.acc = 0;
     UI.applyStartup();
