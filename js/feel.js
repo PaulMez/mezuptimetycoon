@@ -17,6 +17,14 @@ const Feel = {
   warned: [],    // event ids already pinged while in their warning phase
   alarmAt: 0,    // performance.now() of the last alarm burst while the site is down
   lastPlay: {},  // per-sound throttle, so automated taps and fast buying don't machine-gun
+  // Bottleneck tracking for the 'fixed!' celebration (improvements.md 3.1)
+  bn: null,      // resource that is the bottleneck now
+  bnPeak: 0,     // its highest load while it has been the bottleneck
+  bnEra: 0,
+  cand: null,    // a different resource that has just become the busiest
+  candAt: 0,
+  actAt: -Infinity,   // performance.now() of the player's last buy or server order
+  celebAt: -Infinity,
 
   init() {
     try { Object.assign(this.prefs, JSON.parse(localStorage.getItem(PREFS_KEY)) || {}); } catch { /* storage blocked: defaults */ }
@@ -91,6 +99,10 @@ const Feel = {
     alarm:   [0, 0.32, 0.64].flatMap(at => [{ type: 'sawtooth', f: 880, to: 440, at, len: 0.28, vol: 0.45 }]),
     warn:    [{ type: 'sine', f: 988, len: 0.12, vol: 0.5 }, { type: 'sine', f: 988, at: 0.18, len: 0.12, vol: 0.5 }],
     up:      [{ type: 'sine', f: 523, len: 0.1, vol: 0.5 }, { type: 'sine', f: 784, at: 0.1, len: 0.25, vol: 0.5 }],
+    // bottleneck fixed: a quick rising run, a held chord, then a sparkle on top
+    fixed:   [587, 740, 880, 1175].map((f, i) => ({ type: 'triangle', f, at: i * 0.07, len: 0.12, vol: 0.55 }))
+               .concat([880, 1175, 1480].map(f => ({ type: 'sine', f, at: 0.3, len: 0.55, vol: 0.3 })),
+                       [{ type: 'sine', f: 2350, to: 3520, at: 0.34, len: 0.18, vol: 0.18 }]),
   },
 
   play(name, minGapMs = 60) {
@@ -106,8 +118,8 @@ const Feel = {
   /* --- what the UI calls: pass the sim's return value so only things that happened make noise --- */
   /* `el`, if given, gets a short glow so the eye sees what just happened */
   tapped(ok, el) { if (ok) { this.play('tap'); this.buzz(12); this.pop(el); } return ok; },
-  bought(ok, el) { if (ok) { this.play('buy'); this.buzz(25); this.pop(el); } return ok; },
-  ordered(ok, el) { if (ok) { this.play('server'); this.buzz([20, 40, 20]); this.pop(el); } return ok; },
+  bought(ok, el) { if (ok) { this.play('buy'); this.buzz(25); this.pop(el); this.actAt = performance.now(); } return ok; },
+  ordered(ok, el) { if (ok) { this.play('server'); this.buzz([20, 40, 20]); this.pop(el); this.actAt = performance.now(); } return ok; },
   responded(ok, el) { if (ok) { this.play('respond'); this.buzz(30); this.pop(el); } return ok; },
   launched(ok, el) { if (ok) { this.play('era'); this.buzz([30, 60, 30, 60, 80]); this.pop(el); } return ok; },
   pop(el) {
@@ -128,6 +140,47 @@ const Feel = {
     const warning = state.events.filter(e => e.phase === 'warning').map(e => e.id);
     if (warning.some(id => !this.warned.includes(id))) { this.play('warn', 1000); this.buzz([15, 80, 15]); this.showResponses(); }
     this.warned = warning;
+    this.watchBottleneck(now);
+  },
+
+  /**
+   * Celebrate when a fix moves the bottleneck (improvements.md 3.1): the old one was slowing visitors,
+   * its load has dropped, the player bought or ordered something in the last 20 s, and the new
+   * bottleneck has held for a moment (so near-equal loads flickering don't fire it). An era change
+   * or an outage just re-arms the tracking.
+   */
+  watchBottleneck(now) {
+    const L = Sim.last;
+    if (!L.loads || !L.bottleneck) return;
+    if (L.down || state.era !== this.bnEra || !this.bn) {
+      this.bnEra = state.era; this.bn = L.bottleneck; this.bnPeak = L.topLoad || 0; this.cand = null;
+      return;
+    }
+    if (L.bottleneck === this.bn) { this.bnPeak = Math.max(this.bnPeak, L.topLoad || 0); this.cand = null; return; }
+    if (this.cand !== L.bottleneck) { this.cand = L.bottleneck; this.candAt = now; return; }
+    if (now - this.candAt < 1200) return;
+    const old = this.bn, oldLoad = L.loads[old] || 0;
+    const fixed = this.bnPeak > Sim.stat('latency.slowAt') && oldLoad < this.bnPeak * 0.9 && now - this.actAt < 20000;
+    this.bn = L.bottleneck; this.bnPeak = L.topLoad || 0; this.cand = null;
+    if (fixed && now - this.celebAt > 8000) { this.celebAt = now; this.celebrate(old, this.bn); }
+  },
+
+  /** 'Bandwidth fixed! New bottleneck: Compute': banner over the map, sparks on the fixed part, a chime. */
+  celebrate(from, to) {
+    if (typeof FixUI !== 'undefined' && FixUI.open) FixUI.dlg.close(); // let the player see the map
+    const head = `${RESOURCE_NAMES[from]} fixed!`, sub = `New bottleneck: ${RESOURCE_NAMES[to]}`;
+    $('celebrate-head').textContent = head;
+    $('celebrate-sub').textContent = sub;
+    const el = $('celebrate');
+    el.hidden = true;
+    void el.offsetWidth; // restart the animation if it is still showing
+    el.hidden = false;
+    clearTimeout(this.celebTimer);
+    this.celebTimer = setTimeout(() => { el.hidden = true; }, 2900);
+    Sim.say(`${head} ${sub}.`);
+    TrafficMap.burst(from);
+    this.play('fixed', 1000);
+    this.buzz([25, 50, 25, 50, 60]);
   },
   alarm() { this.play('alarm', 1000); this.buzz([200, 100, 200, 100, 400]); this.showResponses(); },
   /** The action bar scrolls in late eras; event responses sit at its top, so bring them into view. */

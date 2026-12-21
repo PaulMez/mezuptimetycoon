@@ -17,6 +17,7 @@ const Loop = {
     UI.render();
     TrafficMap.frame(elapsed);
     Feel.frame();
+    FixUI.frame();
     requestAnimationFrame(t => this.frame(t));
   },
 };

@@ -3,7 +3,7 @@
 /* ============================================================
    CONFIG
    ============================================================ */
-const VERSION = '0.22.0';
+const VERSION = '0.23.0';
 const SAVE_KEY = 'uptimeTycoon.save';
 const SAVE_VERSION = 1;
 const SAVE_INTERVAL_MS = 10000;
